@@ -93,6 +93,8 @@ export interface LockedToken {
 
 export interface UnlockState {
   path: string | null;
+  /** The slot the last PIN read logged into; unset when the backend chose it. */
+  slot?: number;
   submitting: boolean;
   problem: PinProblem | null;
   /** Bumped on each rejected PIN so the shake replays. */
@@ -128,6 +130,22 @@ const isPinProblem = (code: HardwareErrorCode): code is PinProblem =>
   code === "PIN_COUNT_LOW" ||
   code === "PIN_FINAL_TRY" ||
   code === "PIN_LOCKED";
+
+/** IDs a PIN read from one token, and which token that was, so a swapped card is noticed. */
+interface UnlockedRead {
+  path: string;
+  /** Unset when the backend chose the slot. */
+  slot?: number;
+  certs: HardwareCertificateInfo[];
+  /** The token's serial, else its label, when the listing named it; null when unknown. */
+  token: string | null;
+}
+
+const unlockKey = (path: string, slot: number | undefined) =>
+  `${path}#${slot ?? ""}`;
+
+const tokenIdentity = (token: Pkcs11TokenInfo) =>
+  token.serial || token.label || null;
 
 /** A token is in but shows nothing until login: its IDs are private objects, so it needs the PIN. */
 const hidesIdsUntilLogin = (tokens: Pkcs11TokenInfo[] | null | undefined) =>
@@ -238,9 +256,12 @@ export function useHardwareKeyFlow({
   const [tokenInfo, setTokenInfo] = useState<
     Record<string, Pkcs11TokenInfo[] | null>
   >({});
-  const [unlocked, setUnlocked] = useState<
-    Record<string, HardwareCertificateInfo[]>
-  >({});
+  // IDs read after a PIN, per module and slot (`unlockKey`), with the token they came from.
+  const [unlocked, setUnlocked] = useState<Record<string, UnlockedRead>>({});
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
+  const tokenInfoRef = useRef(tokenInfo);
+  tokenInfoRef.current = tokenInfo;
   const [unlock, setUnlock] = useState<UnlockState>({
     path: null,
     submitting: false,
@@ -332,6 +353,36 @@ export function useHardwareKeyFlow({
     [osStoreKind],
   );
 
+  /**
+   * Drops IDs read after a PIN whose token a fresh listing shows gone or replaced, and the PIN
+   * that token accepted: neither may reach whatever is in that slot now.
+   */
+  const forgetChangedTokens = (path: string, tokens: Pkcs11TokenInfo[]) => {
+    const stale = Object.entries(unlockedRef.current).filter(([, read]) => {
+      if (read.path !== path) return false;
+      const now = tokens.find(
+        (t) => t.present && (read.slot === undefined || t.slot === read.slot),
+      );
+      return !now || (read.token !== null && tokenIdentity(now) !== read.token);
+    });
+    if (!stale.length) return;
+    setUnlocked((prev) => {
+      const next = { ...prev };
+      stale.forEach(([key]) => delete next[key]);
+      return next;
+    });
+    const binding = pinForRef.current;
+    if (
+      binding?.path === path &&
+      stale.some(
+        ([, read]) => read.slot === undefined || read.slot === binding.slot,
+      )
+    ) {
+      setPinFor(null);
+      if (paramsRef.current.password) onParameterChange("password", "");
+    }
+  };
+
   const tokenReads = useRef<Record<string, number>>({});
   const loadTokenInfo = useCallback(
     /** `quiet`: a poll's re-read, which must not turn the card to "checking" and so end the poll. */
@@ -351,18 +402,16 @@ export function useHardwareKeyFlow({
           ...prev,
           [path]: tokens ?? (Array.isArray(prev[path]) ? prev[path] : null),
         }));
-        // The token a PIN unlocked is gone: its IDs read after login no longer stand.
-        if (tokens && !tokens.some((t) => t.present)) {
-          setUnlocked((prev) => {
-            if (!(path in prev)) return prev;
-            const { [path]: _gone, ...rest } = prev;
-            return rest;
-          });
-        }
-        // A fresh read that finds the token present ends an absence a failed login reported.
-        if (tokens?.some((t) => t.present)) {
+        if (tokens) {
+          forgetChangedTokens(path, tokens);
+          // A fresh read that finds the failed slot's token present ends the absence it reported.
           setUnlock((prev) =>
-            prev.error === "absent" && prev.path === path
+            prev.error === "absent" &&
+            prev.path === path &&
+            tokens.some(
+              (t) =>
+                t.present && (prev.slot === undefined || t.slot === prev.slot),
+            )
               ? { ...prev, error: null }
               : prev,
           );
@@ -473,13 +522,17 @@ export function useHardwareKeyFlow({
   );
 
   // IDs read after the PIN (private ones included) plus any the latest listing shows that they lack.
+  const readsOf = (path: string) =>
+    Object.values(unlocked).filter((read) => read.path === path);
   const tokenEntries = (path: string): ListedCertificate[] => {
-    const read: ListedCertificate[] = (unlocked[path] ?? []).map((cert) => ({
-      cert,
-      key: listedKey(cert, path),
-      driverPath: path,
-      slot: parameters.pkcs11Slot,
-    }));
+    const read: ListedCertificate[] = readsOf(path).flatMap(({ certs, slot }) =>
+      certs.map((cert) => ({
+        cert,
+        key: listedKey(cert, path),
+        driverPath: path,
+        slot: slot ?? parameters.pkcs11Slot,
+      })),
+    );
     const readShas = new Set(read.map((e) => e.cert.sha256));
     const listed: ListedCertificate[] = (tokenCerts[path] ?? [])
       .filter(({ token, cert }) => token.present && !readShas.has(cert.sha256))
@@ -510,62 +563,74 @@ export function useHardwareKeyFlow({
       : mergeSources(storeEntries, tokenListed);
   const entries = toPickerEntries(merged, recent);
 
+  /** Rows for tokens whose IDs need a PIN; a token stays listed until its own PIN is read. */
+  const lockedRowsOf = (path: string, name: string): LockedToken[] => {
+    const info = tokenInfo[path];
+    const readRow = (key: string, read: UnlockedRead): LockedToken[] => {
+      const added = merged.filter(
+        (e) =>
+          e.driverPath === path &&
+          (read.slot === undefined || e.slot === read.slot),
+      ).length;
+      if (added > 0) return [];
+      return [
+        {
+          key,
+          path,
+          slot: read.slot,
+          name,
+          alreadyListed: read.certs.length > 0,
+          empty: read.certs.length === 0,
+          pinPad: false,
+        },
+      ];
+    };
+    if (Array.isArray(info)) {
+      const hidden = info.filter(
+        (t) => t.present && t.loginRequired && !t.certificates.length,
+      );
+      // Several tokens behind one module each get a row, so the PIN goes to the right one.
+      const several = hidden.length > 1;
+      return hidden.flatMap((t) => {
+        const key = several ? unlockKey(path, t.slot) : path;
+        const read = unlocked[unlockKey(path, t.slot)];
+        if (read) return readRow(key, read);
+        return [
+          {
+            key,
+            path,
+            slot: t.slot,
+            name: several ? t.label || name : name,
+            alreadyListed: false,
+            empty: false,
+            pinPad: Boolean(t.protectedAuthPath),
+          },
+        ];
+      });
+    }
+    // Not listed yet, or this backend cannot list before a PIN: one row for the module.
+    const read = readsOf(path)[0];
+    if (read) return readRow(path, read);
+    const waiting =
+      info === null ||
+      // An open PIN form stays mounted while its module is read.
+      !tokenInfoLoading[path] ||
+      path === openLockedPath;
+    return waiting
+      ? [
+          {
+            key: path,
+            path,
+            name,
+            alreadyListed: false,
+            empty: false,
+            pinPad: false,
+          },
+        ]
+      : [];
+  };
   const lockedTokens: LockedToken[] = tokensShown
-    ? libraries
-        .filter(
-          (l) =>
-            tokenInfo[l.path] === null ||
-            hidesIdsUntilLogin(tokenInfo[l.path]) ||
-            (tokenInfo[l.path] === undefined &&
-              // An open PIN form stays mounted while its module is read.
-              (!tokenInfoLoading[l.path] || l.path === openLockedPath)),
-        )
-        .flatMap((l): LockedToken[] => {
-          const read = unlocked[l.path];
-          const info = tokenInfo[l.path];
-          const hidden = Array.isArray(info)
-            ? info.filter(
-                (t) => t.present && t.loginRequired && !t.certificates.length,
-              )
-            : [];
-          if (!read) {
-            // Several tokens behind one module each get a row, so the PIN goes to the right one.
-            if (hidden.length > 1) {
-              return hidden.map((t) => ({
-                key: `${l.path}#${t.slot}`,
-                path: l.path,
-                slot: t.slot,
-                name: t.label || l.name,
-                alreadyListed: false,
-                empty: false,
-                pinPad: Boolean(t.protectedAuthPath),
-              }));
-            }
-            return [
-              {
-                key: l.path,
-                path: l.path,
-                slot: hidden[0]?.slot,
-                name: l.name,
-                alreadyListed: false,
-                empty: false,
-                pinPad: Boolean(hidden[0]?.protectedAuthPath),
-              },
-            ];
-          }
-          const added = merged.filter((e) => e.driverPath === l.path).length;
-          if (added > 0) return [];
-          return [
-            {
-              key: l.path,
-              path: l.path,
-              name: l.name,
-              alreadyListed: read.length > 0,
-              empty: read.length === 0,
-              pinPad: false,
-            },
-          ];
-        })
+    ? libraries.flatMap((l) => lockedRowsOf(l.path, l.name))
     : [];
 
   const findTarget = (): {
@@ -578,7 +643,9 @@ export function useHardwareKeyFlow({
       const cert = storeCerts?.find((c) => isSameSigner(target, c)) ?? null;
       return { cert, token: null, via: cert ? "store" : null };
     }
-    const read = unlocked[targetPath]?.find((c) => isSameSigner(target, c));
+    const read = readsOf(targetPath)
+      .flatMap((r) => r.certs)
+      .find((c) => isSameSigner(target, c));
     if (read) return { cert: read, token: null, via: "unlocked" };
     const hit = tokenCerts[targetPath]?.find(({ cert }) =>
       isSameSigner(target, cert),
@@ -629,7 +696,12 @@ export function useHardwareKeyFlow({
       else status = "ready";
     } else if (expired) {
       status = "expired";
-    } else if (unlock.error === "absent" && unlock.path === targetPath) {
+    } else if (
+      unlock.error === "absent" &&
+      unlock.path === targetPath &&
+      (unlock.slot === undefined ||
+        unlock.slot === (target.pkcs11Slot ?? parameters.pkcs11Slot))
+    ) {
       status = "absent";
     } else if (found.via === "unlocked") {
       status = pinFits || noPinNeeded ? "ready" : "locked";
@@ -640,7 +712,7 @@ export function useHardwareKeyFlow({
           : pinFits || noPinNeeded
             ? "ready"
             : "locked";
-    } else if (unlocked[targetPath]) {
+    } else if (readsOf(targetPath).length) {
       status = "absent";
     } else if (tokenInfoLoading[targetPath]) {
       status = "checking";
@@ -773,7 +845,13 @@ export function useHardwareKeyFlow({
         request !== unlockRequest.current ||
         paramsRef.current.pkcs11Slot !== slot ||
         paramsRef.current.pkcs11LibraryPath !== path;
-      setUnlock((prev) => ({ ...prev, path, submitting: true, error: null }));
+      setUnlock((prev) => ({
+        ...prev,
+        path,
+        slot,
+        submitting: true,
+        error: null,
+      }));
       try {
         const certs = await listPkcs11Certificates({
           libraryPath: path,
@@ -781,7 +859,25 @@ export function useHardwareKeyFlow({
           pin: pinPad ? undefined : pin,
         });
         if (stale()) return null;
-        setUnlocked((prev) => ({ ...prev, [path]: certs }));
+        const listed = tokenInfoRef.current[path];
+        const present = Array.isArray(listed)
+          ? listed.filter((t) => t.present)
+          : [];
+        const token =
+          slot !== undefined
+            ? present.find((t) => t.slot === slot)
+            : present.length === 1
+              ? present[0]
+              : undefined;
+        setUnlocked((prev) => ({
+          ...prev,
+          [unlockKey(path, slot)]: {
+            path,
+            slot,
+            certs,
+            token: token ? tokenIdentity(token) : null,
+          },
+        }));
         setPinFor({ path, slot });
         setUnlock((prev) => ({ ...prev, submitting: false, problem: null }));
         if (!caps?.detectedLibraries.some((l) => l.path === path)) {
@@ -850,7 +946,9 @@ export function useHardwareKeyFlow({
         setPinFor(null);
         if (paramsRef.current.password) onParameterChange("password", "");
       }
-      if (!unlocked[driverPath ?? ""] || !pinFits) setPinFocusPending(true);
+      if (!readsOf(driverPath ?? "").length || !pinFits) {
+        setPinFocusPending(true);
+      }
     } else if (paramsRef.current.password) {
       onParameterChange("password", "");
     }

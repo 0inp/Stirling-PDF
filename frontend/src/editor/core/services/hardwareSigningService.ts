@@ -71,6 +71,8 @@ export interface Pkcs11TokenInfo {
   label: string;
   manufacturer?: string | null;
   model?: string | null;
+  /** The token's own serial: tells two tokens with one label apart. */
+  serial?: string | null;
   kind?: HardwareKeyKind;
   present: boolean;
   /** The reader has its own PIN pad: the app must not ask for or send a PIN. */

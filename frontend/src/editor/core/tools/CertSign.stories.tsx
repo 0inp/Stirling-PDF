@@ -851,6 +851,8 @@ export const TwoTokensOneModule: Story = {
     await step.findByRole("button", { name: /Nitrokey HSM 2/ });
     await userEvent.click(step.getByRole("button", { name: "Unlock" }));
     await idIssuedBy(step, GOV_ID.issuer);
+    // The other token keeps its row: only the unlocked token's IDs replaced it.
+    await step.findByRole("button", { name: /Nitrokey HSM 2/ }, STAGE_TIMEOUT);
   },
 };
 
