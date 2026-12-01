@@ -73,6 +73,18 @@ describe("expiryOf", () => {
   });
 });
 
+describe("expiryOf notBefore", () => {
+  it("turns valid once notBefore passes, whatever the listed flag says", () => {
+    const later = cert({
+      notBefore: "2026-11-28T00:00:00Z",
+      notYetValid: true,
+    });
+    expect(expiryOf(later, NOW).state).not.toBe("notYetValid");
+    const future = cert({ notBefore: "2026-12-05T00:00:00Z" });
+    expect(expiryOf(future, NOW).state).toBe("notYetValid");
+  });
+});
+
 describe("isSystemCertificate", () => {
   it("matches certificates named only by a GUID", () => {
     const guid = "3f2a9c1e-8b7d-4e6f-a1b2-c3d4e5f6a7b8";
@@ -192,6 +204,23 @@ describe("distinguishingSuffixes", () => {
 });
 
 describe("mergeSources", () => {
+  it("keeps a readable token copy over a store copy whose device is out", () => {
+    const sha256 = "ab".repeat(32);
+    const store: ListedCertificate = {
+      cert: cert({
+        sha256,
+        device: { kind: "smart-card", label: "Reader", present: false },
+      }),
+      key: "store",
+    };
+    const token: ListedCertificate = {
+      cert: cert({ source: "PKCS11", sha256 }),
+      key: "token",
+      driverPath: "/opensc",
+    };
+    expect(mergeSources([store], [token]).map((e) => e.key)).toEqual(["token"]);
+  });
+
   it("keeps the OS-store copy of a certificate a token also lists", () => {
     const store = [entry(cert({ sha256: "aa" }))];
     const token = [

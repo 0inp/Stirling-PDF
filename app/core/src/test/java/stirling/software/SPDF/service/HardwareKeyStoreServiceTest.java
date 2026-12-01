@@ -13,17 +13,21 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.ProviderException;
 import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import stirling.software.SPDF.exception.HardwareTokenException.Code;
 import stirling.software.SPDF.model.api.security.HardwareSigningCapabilities;
+import stirling.software.SPDF.service.keysource.PinFailures;
 
 /** Unit tests for the gating / allowlist logic that protects the hardware signing paths. */
 class HardwareKeyStoreServiceTest {
@@ -369,5 +373,25 @@ class HardwareKeyStoreServiceTest {
             when(ks.getCertificate(aliases.get(i))).thenReturn(certs.get(i));
         }
         return ks;
+    }
+
+    @Test
+    void aSlotThatVanishedBeforeProviderConfigurationIsTokenAbsent() {
+        // SunPKCS11 reports C_GetSlotInfo's CKR_* only as the cause of "Initialization failed".
+        IllegalArgumentException failure =
+                HardwareKeyStoreService.providerConfigFailure(
+                        new ProviderException(
+                                "Initialization failed", new Exception("CKR_SLOT_ID_INVALID")));
+        assertEquals(
+                Optional.of(Code.TOKEN_ABSENT), PinFailures.classify(failure, Optional.empty()));
+    }
+
+    @Test
+    void anUnrelatedProviderConfigurationFailureStaysUnclassified() {
+        IllegalArgumentException failure =
+                HardwareKeyStoreService.providerConfigFailure(
+                        new ProviderException(
+                                "Initialization failed", new java.io.IOException("dlopen failed")));
+        assertEquals(Optional.empty(), PinFailures.classify(failure, Optional.empty()));
     }
 }

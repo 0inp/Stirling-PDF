@@ -20,6 +20,14 @@ class PinFailuresTest {
         return new java.io.IOException("load failed", login);
     }
 
+    // The shape HardwareKeyStoreService builds when SunPKCS11.configure fails: the CKR_* or slot
+    // wording is two causes down, under SunPKCS11's bare "Initialization failed".
+    private static Exception providerInitFailure(Exception moduleFailure) {
+        return new IllegalArgumentException(
+                "Failed to initialise the PKCS#11 driver: Initialization failed",
+                new ProviderException("Initialization failed", moduleFailure));
+    }
+
     @Test
     void wrongPinIsRefinedByTheTokenCounterFlags() {
         Exception failure = wrapped("CKR_PIN_INCORRECT");
@@ -73,9 +81,9 @@ class PinFailuresTest {
         assertEquals(
                 Optional.of(Code.TOKEN_ABSENT),
                 PinFailures.classify(
-                        new IllegalArgumentException(
-                                "Failed to initialise the PKCS#11 driver: slotListIndex is 0 but"
-                                        + " token only has 0 slots"),
+                        providerInitFailure(
+                                new ProviderException(
+                                        "slotListIndex is 0 but token only has 0 slots")),
                         Optional.empty()));
         assertEquals(
                 Optional.of(Code.TOKEN_ABSENT),

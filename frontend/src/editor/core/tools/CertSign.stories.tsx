@@ -799,6 +799,33 @@ export const PinPadReader: Story = {
   },
 };
 
+/** A PIN-pad reader whose IDs stay private until login: the picker unlocks it from the reader. */
+export const PinPadReaderInPicker: Story = {
+  parameters: withDevice({
+    tokens: () => [
+      tokenOf("Gov ID card", [], {
+        protectedAuthPath: true,
+      }),
+    ],
+    pkcs11: (pin) =>
+      pin === null
+        ? { json: tokenCerts("next", [GOV_ID]) }
+        : { status: 400, json: { detail: "A PIN-pad reader takes no PIN" } },
+  }),
+  play: async (context) => {
+    const step = await showCardSoftware(context);
+    // The picker opens the first card software's row, here the PIN-pad reader's.
+    await step.findByText(
+      "Enter the PIN on your card reader",
+      undefined,
+      STAGE_TIMEOUT,
+    );
+    await expect(step.queryByTestId("signer-pin")).toBeNull();
+    await userEvent.click(step.getByRole("button", { name: "Unlock" }));
+    await idIssuedBy(step, GOV_ID.issuer);
+  },
+};
+
 export const TokenReadError: Story = {
   parameters: withDevice({
     pkcs11: () => ({ status: 400, json: { detail: NO_TOKEN } }),

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Skeleton, Stack } from "@mantine/core";
+import { Alert, Skeleton, Stack, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { Button } from "@editor/ui/Button";
 import { CertSignParameters } from "@editor/hooks/tools/certSign/useCertSignParameters";
@@ -101,6 +101,29 @@ const HardwareCertificateSettings = ({
     />
   );
 
+  /** For a PIN-pad reader: no field here, the reader asks; a rejected or failed unlock still shows. */
+  const readerUnlock = (path: string, onUnlock: () => void) => (
+    <Stack gap="xs" align="flex-start">
+      <p className="signer-note">
+        {t("certSign.signer.pinPad", "Enter the PIN on your card reader")}
+      </p>
+      {unlockError(path) && (
+        <Text size="xs" c="var(--c-danger)" role="alert">
+          {unlockError(path)}
+        </Text>
+      )}
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={onUnlock}
+        loading={flow.unlock.submitting && flow.unlock.path === path}
+        disabled={disabled}
+      >
+        {t("certSign.signer.unlock", "Unlock")}
+      </Button>
+    </Stack>
+  );
+
   const errorNote = (message: string, onRetry: () => void) => (
     <Alert color="red" variant="light" role="alert">
       <Stack gap="xs" align="flex-start">
@@ -173,7 +196,9 @@ const HardwareCertificateSettings = ({
       openLockedPath={flow.openLockedPath}
       onOpenLocked={flow.openLockedToken}
       renderUnlock={(token) =>
-        pinForm(yourKey, token.path, () => flow.unlockToken(token.path))
+        token.pinPad
+          ? readerUnlock(token.path, () => flow.unlockToken(token.path))
+          : pinForm(yourKey, token.path, () => flow.unlockToken(token.path))
       }
       onChoose={flow.choose}
       onForget={flow.forget}
@@ -270,22 +295,7 @@ const HardwareCertificateSettings = ({
     let footer = null;
     if (card.status === "locked" && isToken && card.pinPad) {
       // Its IDs stay private until login, and the reader takes the PIN: open it from the reader.
-      footer = (
-        <Stack gap="xs" align="flex-start">
-          <p className="signer-note">
-            {t("certSign.signer.pinPad", "Enter the PIN on your card reader")}
-          </p>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={flow.unlockCard}
-            loading={flow.unlock.submitting}
-            disabled={disabled}
-          >
-            {t("certSign.signer.unlock", "Unlock")}
-          </Button>
-        </Stack>
-      );
+      footer = readerUnlock(flow.activePath, flow.unlockCard);
     } else if (card.status === "locked" && isToken) {
       footer = pinForm(
         card.pinDevice || yourKey,

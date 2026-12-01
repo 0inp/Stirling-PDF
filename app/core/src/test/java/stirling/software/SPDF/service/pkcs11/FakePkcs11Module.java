@@ -56,7 +56,7 @@ public class FakePkcs11Module implements Pkcs11Module {
     }
 
     @Override
-    public List<CertificateObject> publicCertificates(long slot) {
+    public List<CertificateObject> publicCertificates(long slot) throws Exception {
         return slots.get(slot).certificates();
     }
 }

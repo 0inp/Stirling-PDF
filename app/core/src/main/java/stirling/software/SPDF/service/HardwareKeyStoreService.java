@@ -541,11 +541,20 @@ public class HardwareKeyStoreService {
         try {
             return Security.getProvider(PKCS11_BASE_PROVIDER).configure(config.toString());
         } catch (Exception e) {
-            throw ExceptionUtils.createIllegalArgumentException(
-                    "error.pkcs11ConfigFailed",
-                    "Failed to initialise the PKCS#11 driver: {0}",
-                    e.getMessage());
+            throw providerConfigFailure(e);
         }
+    }
+
+    // Keeps the cause: SunPKCS11's own message is only "Initialization failed", and the CKR_* that
+    // PinFailures reads to tell a missing token from a broken driver is in the cause.
+    static IllegalArgumentException providerConfigFailure(Exception configureFailure) {
+        IllegalArgumentException failure =
+                ExceptionUtils.createIllegalArgumentException(
+                        "error.pkcs11ConfigFailed",
+                        "Failed to initialise the PKCS#11 driver: {0}",
+                        configureFailure.getMessage());
+        failure.initCause(configureFailure);
+        return failure;
     }
 
     public List<HardwareCertificateInfo> listPkcs11Certificates(

@@ -83,6 +83,8 @@ export interface LockedToken {
   /** Unlock found nothing the list did not already show. */
   alreadyListed: boolean;
   empty: boolean;
+  /** The reader has a PIN pad: it is unlocked from the reader, with no PIN typed here. */
+  pinPad: boolean;
 }
 
 export interface UnlockState {
@@ -510,6 +512,10 @@ export function useHardwareKeyFlow({
         )
         .flatMap((l) => {
           const read = unlocked[l.path];
+          const info = tokenInfo[l.path];
+          const pinPad =
+            Array.isArray(info) &&
+            info.some((t) => t.present && t.protectedAuthPath);
           if (!read) {
             return [
               {
@@ -517,6 +523,7 @@ export function useHardwareKeyFlow({
                 name: l.name,
                 alreadyListed: false,
                 empty: false,
+                pinPad,
               },
             ];
           }
@@ -528,6 +535,7 @@ export function useHardwareKeyFlow({
               name: l.name,
               alreadyListed: read.length > 0,
               empty: read.length === 0,
+              pinPad,
             },
           ];
         })
@@ -696,6 +704,14 @@ export function useHardwareKeyFlow({
     onParameterChange,
   ]);
 
+  // A new slot clears the listings; re-read the shown modules so their IDs come back before a PIN.
+  const listedSlot = useRef(parameters.pkcs11Slot);
+  useEffect(() => {
+    if (listedSlot.current === parameters.pkcs11Slot) return;
+    listedSlot.current = parameters.pkcs11Slot;
+    shownPaths.forEach((path) => void loadTokenInfo(path));
+  }, [parameters.pkcs11Slot]);
+
   const previousStatus = useRef(status);
   useEffect(() => {
     if (previousStatus.current === "absent" && status === "ready") {
@@ -829,9 +845,9 @@ export function useHardwareKeyFlow({
     setUnlock((prev) => ({ ...prev, submitting: false }));
   };
 
-  const unlockFromPicker = async (path: string) => {
+  const unlockFromPicker = async (path: string, pinPad: boolean) => {
     const before = new Set(merged.map((e) => e.key));
-    const certs = await doUnlock(path);
+    const certs = await doUnlock(path, pinPad);
     if (!certs || latest.current.target) return;
     const fresh = mergeSources(
       latest.current.storeEntries,
@@ -904,12 +920,18 @@ export function useHardwareKeyFlow({
     const controller = new AbortController();
     let lastRevision: string | null = null;
     let busy = false;
+    // A forced re-list asked for while a check runs: done once that check ends, not dropped.
+    let forcePending = false;
     let stopped = false;
     let timer: number | undefined;
 
     /** `force`: re-list even on an unchanged revision, as returning to the window does. */
-    const check = async (force = false) => {
-      if (busy || document.hidden) return;
+    const check = async (force = false): Promise<void> => {
+      if (busy) {
+        forcePending ||= force;
+        return;
+      }
+      if (document.hidden) return;
       busy = true;
       try {
         if (presenceSupported.current !== false) {
@@ -934,6 +956,10 @@ export function useHardwareKeyFlow({
         // The next tick tries again; a poll never reports errors.
       } finally {
         busy = false;
+      }
+      if (forcePending && !stopped) {
+        forcePending = false;
+        await check(true);
       }
     };
 
@@ -1026,7 +1052,11 @@ export function useHardwareKeyFlow({
       if (paramsRef.current.password) onParameterChange("password", "");
       setPinFocusPending(true);
     },
-    unlockToken: (path: string) => void unlockFromPicker(path),
+    unlockToken: (path: string) =>
+      void unlockFromPicker(
+        path,
+        lockedTokens.find((t) => t.path === path)?.pinPad ?? false,
+      ),
     unlockCard: () => {
       if (target?.source === "PKCS11") void doUnlock(targetPath, card?.pinPad);
     },

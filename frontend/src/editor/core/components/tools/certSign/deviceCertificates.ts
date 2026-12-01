@@ -58,12 +58,14 @@ export function expiryOf(
     const date = new Date(iso);
     return Number.isNaN(date.getTime()) ? null : date;
   };
-  if (cert.notYetValid) {
-    return {
-      state: "notYetValid",
-      date: parse(cert.notBefore),
-      daysLeft: null,
-    };
+  // The date decides when there is one: the listed flag is a snapshot that goes stale once
+  // notBefore passes while the list stays open.
+  const notBefore = parse(cert.notBefore);
+  const notYetValid = notBefore
+    ? notBefore.getTime() > now.getTime()
+    : cert.notYetValid;
+  if (notYetValid) {
+    return { state: "notYetValid", date: notBefore, daysLeft: null };
   }
   const notAfter = parse(cert.notAfter);
   if (cert.expired || (notAfter && notAfter.getTime() <= now.getTime())) {
@@ -98,16 +100,26 @@ export const isSystemCertificate = (cert: HardwareCertificateInfo) =>
 
 /**
  * Drops token certificates the OS store already lists: the store copy signs with
- * the OS's own PIN prompt, so it is the one to keep.
+ * the OS's own PIN prompt, so it is the one to keep. A store copy whose device is out
+ * gives way to a token copy that could be read, so the certificate stays usable.
  */
 export function mergeSources(
   osStore: ListedCertificate[],
   tokens: ListedCertificate[],
 ): ListedCertificate[] {
-  const seen = new Set(
-    osStore.map((e) => e.cert.sha256).filter((s): s is string => Boolean(s)),
+  const tokenShas = new Set(tokens.map((e) => e.cert.sha256));
+  const kept = osStore.filter(
+    (e) =>
+      !(
+        e.cert.device?.present === false &&
+        e.cert.sha256 &&
+        tokenShas.has(e.cert.sha256)
+      ),
   );
-  const merged = [...osStore];
+  const seen = new Set(
+    kept.map((e) => e.cert.sha256).filter((s): s is string => Boolean(s)),
+  );
+  const merged = [...kept];
   for (const entry of tokens) {
     const sha = entry.cert.sha256;
     if (sha && seen.has(sha)) continue;
