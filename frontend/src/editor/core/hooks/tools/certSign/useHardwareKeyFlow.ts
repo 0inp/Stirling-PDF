@@ -66,6 +66,8 @@ export interface PickerEntry extends ListedCertificate {
   listedLast: boolean;
   system: boolean;
   remembered: boolean;
+  /** Known but its card or key is out: still choosable, never chosen for the user, never ends a wait. */
+  absent: boolean;
 }
 
 /** A card software module whose token is unread: today's backend needs the PIN before listing. */
@@ -150,6 +152,7 @@ export function toPickerEntries(
         system,
         listedLast: !usable || system,
         remembered: recent.some((s) => isSameSigner(s, entry.cert)),
+        absent: entry.cert.device?.present === false,
       };
     })
     .sort(
@@ -450,7 +453,7 @@ export function useHardwareKeyFlow({
       }
     : null;
 
-  const usableEntries = entries.filter((e) => !e.listedLast);
+  const usableEntries = entries.filter((e) => !e.listedLast && !e.absent);
   const capsReady = caps !== null;
   const storeReady = !osStoreKind || storeCerts !== null || storeError;
   const noDriver = pkcs11Supported && libraries.length === 0;
@@ -669,6 +672,7 @@ export function useHardwareKeyFlow({
           listedLast: false,
           system: false,
           remembered: false,
+          absent: false,
         },
         "auto",
       );
