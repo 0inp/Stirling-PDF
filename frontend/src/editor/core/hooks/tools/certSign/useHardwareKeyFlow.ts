@@ -399,6 +399,21 @@ export function useHardwareKeyFlow({
     }
   };
 
+  /** The identity of the present token a PIN read for `slot` would reach, or null if unknown. */
+  const listedToken = (path: string, slot: number | undefined) => {
+    const listed = tokenInfoRef.current[path];
+    const present = Array.isArray(listed)
+      ? listed.filter((t) => t.present)
+      : [];
+    const token =
+      slot !== undefined
+        ? present.find((t) => t.slot === slot)
+        : present.length === 1
+          ? present[0]
+          : undefined;
+    return token ? tokenIdentity(token) : null;
+  };
+
   const tokenReads = useRef<Record<string, number>>({});
   const loadTokenInfo = useCallback(
     /** `quiet`: a poll's re-read, which must not turn the card to "checking" and so end the poll. */
@@ -863,10 +878,18 @@ export function useHardwareKeyFlow({
       }
       const request = ++unlockRequest.current;
       const slot = slotId ?? paramsRef.current.pkcs11Slot;
+      const listingAtStart = tokenInfoRef.current[path];
+      const tokenAtStart = listedToken(path, slot);
+      // A listing that arrived meanwhile and shows another token (or one with no serial to
+      // compare) means the reply may belong to a card no longer there.
+      const tokenChanged = () =>
+        tokenInfoRef.current[path] !== listingAtStart &&
+        (tokenAtStart === null || listedToken(path, slot) !== tokenAtStart);
       const stale = () =>
         request !== unlockRequest.current ||
         paramsRef.current.pkcs11Slot !== slot ||
-        paramsRef.current.pkcs11LibraryPath !== path;
+        paramsRef.current.pkcs11LibraryPath !== path ||
+        tokenChanged();
       setUnlock((prev) => ({
         ...prev,
         path,
@@ -881,23 +904,13 @@ export function useHardwareKeyFlow({
           pin: pinPad ? undefined : pin,
         });
         if (stale()) return null;
-        const listed = tokenInfoRef.current[path];
-        const present = Array.isArray(listed)
-          ? listed.filter((t) => t.present)
-          : [];
-        const token =
-          slot !== undefined
-            ? present.find((t) => t.slot === slot)
-            : present.length === 1
-              ? present[0]
-              : undefined;
         setUnlocked((prev) => ({
           ...prev,
           [unlockKey(path, slot)]: {
             path,
             slot,
             certs,
-            token: token ? tokenIdentity(token) : null,
+            token: tokenAtStart,
           },
         }));
         setPinFor({ path, slot });
