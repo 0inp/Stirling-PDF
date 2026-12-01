@@ -333,7 +333,11 @@ export function useHardwareKeyFlow({
 
   const loadTokenInfo = useCallback(
     /** `quiet`: a poll's re-read, which must not turn the card to "checking" and so end the poll. */
-    async (path: string, signal?: AbortSignal, quiet = false): Promise<boolean> => {
+    async (
+      path: string,
+      signal?: AbortSignal,
+      quiet = false,
+    ): Promise<boolean> => {
       if (!path) return true;
       if (!quiet) setTokenInfoLoading((prev) => ({ ...prev, [path]: true }));
       try {
