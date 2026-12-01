@@ -332,19 +332,22 @@ export function useHardwareKeyFlow({
     async (path: string, signal?: AbortSignal, quiet = false) => {
       if (!path) return;
       if (!quiet) setTokenInfoLoading((prev) => ({ ...prev, [path]: true }));
-      const slot = paramsRef.current.pkcs11Slot;
       try {
-        const tokens = await listPkcs11Tokens(
-          { libraryPath: path, slot },
-          signal,
-        );
-        // A listing for a slot since changed would bring back IDs the new slot does not hold.
-        if (paramsRef.current.pkcs11Slot !== slot) return;
+        // Every slot, never the signing slot: choosing one ID must not hide the others.
+        const tokens = await listPkcs11Tokens({ libraryPath: path }, signal);
         // A failed re-read keeps the last good listing; null only marks a module never listed.
         setTokenInfo((prev) => ({
           ...prev,
           [path]: tokens ?? (Array.isArray(prev[path]) ? prev[path] : null),
         }));
+        // The token a PIN unlocked is gone: its IDs read after login no longer stand.
+        if (tokens && !tokens.some((t) => t.present)) {
+          setUnlocked((prev) => {
+            if (!(path in prev)) return prev;
+            const { [path]: _gone, ...rest } = prev;
+            return rest;
+          });
+        }
         // A fresh read that finds the token present ends an absence a failed login reported.
         if (tokens?.some((t) => t.present)) {
           setUnlock((prev) =>
@@ -457,25 +460,24 @@ export function useHardwareKeyFlow({
     [tokenInfo],
   );
 
+  // IDs read after the PIN (private ones included) plus any the latest listing shows that they lack.
   const tokenEntries = (path: string): ListedCertificate[] => {
-    const read = unlocked[path];
-    if (read)
-      return read.map((cert) => ({
-        cert,
-        key: listedKey(cert, path),
-        driverPath: path,
-        slot: parameters.pkcs11Slot,
-      }));
-    const listed = tokenCerts[path];
-    if (!listed) return [];
-    return listed
-      .filter(({ token }) => token.present)
+    const read: ListedCertificate[] = (unlocked[path] ?? []).map((cert) => ({
+      cert,
+      key: listedKey(cert, path),
+      driverPath: path,
+      slot: parameters.pkcs11Slot,
+    }));
+    const readShas = new Set(read.map((e) => e.cert.sha256));
+    const listed: ListedCertificate[] = (tokenCerts[path] ?? [])
+      .filter(({ token, cert }) => token.present && !readShas.has(cert.sha256))
       .map(({ cert, token }) => ({
         cert,
         key: listedKey(cert, path),
         driverPath: path,
         slot: token.slot,
       }));
+    return [...read, ...listed];
   };
 
   const shownPaths = tokensShown
@@ -715,14 +717,6 @@ export function useHardwareKeyFlow({
     parameters.requireToken,
     onParameterChange,
   ]);
-
-  // A new slot clears the listings; re-read the shown modules so their IDs come back before a PIN.
-  const listedSlot = useRef(parameters.pkcs11Slot);
-  useEffect(() => {
-    if (listedSlot.current === parameters.pkcs11Slot) return;
-    listedSlot.current = parameters.pkcs11Slot;
-    shownPaths.forEach((path) => void loadTokenInfo(path));
-  }, [parameters.pkcs11Slot]);
 
   const previousStatus = useRef(status);
   useEffect(() => {
@@ -1074,7 +1068,6 @@ export function useHardwareKeyFlow({
       onParameterChange("pkcs11Slot", slot);
       cancelPendingUnlock();
       setUnlocked({});
-      setTokenInfo({});
       setPinFor(null);
       if (paramsRef.current.password) onParameterChange("password", "");
     },
