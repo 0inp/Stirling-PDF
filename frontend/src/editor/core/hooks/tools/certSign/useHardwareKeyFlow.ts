@@ -32,6 +32,7 @@ import {
   isSystemCertificate,
   listedKey,
   mergeSources,
+  nextValidityChange,
   type ListedCertificate,
 } from "@editor/components/tools/certSign/deviceCertificates";
 
@@ -273,7 +274,7 @@ export function useHardwareKeyFlow({
     pinForRef.current = binding;
     setPinForState(binding);
   };
-  // Bumped to re-render when a choice is refused because the ID expired after it was listed.
+  // Bumped to re-render when validity changes under an open list, or a choice is refused for it.
   const [, setExpiryCheck] = useState(0);
 
   const paramsRef = useRef(parameters);
@@ -345,19 +346,22 @@ export function useHardwareKeyFlow({
     ): Promise<boolean> => {
       if (!path) return true;
       if (!quiet) setTokenInfoLoading((prev) => ({ ...prev, [path]: true }));
-      const slot = paramsRef.current.pkcs11Slot;
       try {
-        const tokens = await listPkcs11Tokens(
-          { libraryPath: path, slot },
-          signal,
-        );
-        // A listing for a slot since changed would bring back IDs the new slot does not hold.
-        if (paramsRef.current.pkcs11Slot !== slot) return false;
+        // Every slot, never the signing slot: choosing one ID must not hide the others.
+        const tokens = await listPkcs11Tokens({ libraryPath: path }, signal);
         // A failed re-read keeps the last good listing; null only marks a module never listed.
         setTokenInfo((prev) => ({
           ...prev,
           [path]: tokens ?? (Array.isArray(prev[path]) ? prev[path] : null),
         }));
+        // The token a PIN unlocked is gone: its IDs read after login no longer stand.
+        if (tokens && !tokens.some((t) => t.present)) {
+          setUnlocked((prev) => {
+            if (!(path in prev)) return prev;
+            const { [path]: _gone, ...rest } = prev;
+            return rest;
+          });
+        }
         // A fresh read that finds the token present ends an absence a failed login reported.
         if (tokens?.some((t) => t.present)) {
           setUnlock((prev) =>
@@ -472,25 +476,24 @@ export function useHardwareKeyFlow({
     [tokenInfo],
   );
 
+  // IDs read after the PIN (private ones included) plus any the latest listing shows that they lack.
   const tokenEntries = (path: string): ListedCertificate[] => {
-    const read = unlocked[path];
-    if (read)
-      return read.map((cert) => ({
-        cert,
-        key: listedKey(cert, path),
-        driverPath: path,
-        slot: parameters.pkcs11Slot,
-      }));
-    const listed = tokenCerts[path];
-    if (!listed) return [];
-    return listed
-      .filter(({ token }) => token.present)
+    const read: ListedCertificate[] = (unlocked[path] ?? []).map((cert) => ({
+      cert,
+      key: listedKey(cert, path),
+      driverPath: path,
+      slot: parameters.pkcs11Slot,
+    }));
+    const readShas = new Set(read.map((e) => e.cert.sha256));
+    const listed: ListedCertificate[] = (tokenCerts[path] ?? [])
+      .filter(({ token, cert }) => token.present && !readShas.has(cert.sha256))
       .map(({ cert, token }) => ({
         cert,
         key: listedKey(cert, path),
         driverPath: path,
         slot: token.slot,
       }));
+    return [...read, ...listed];
   };
 
   const shownPaths = tokensShown
@@ -651,6 +654,20 @@ export function useHardwareKeyFlow({
     : null;
 
   const usableEntries = entries.filter((e) => !e.listedLast && !e.absent);
+
+  // Validity is read at render time: re-render when a listed ID becomes valid or expires, even
+  // if nothing else changes (a poll on an unchanged revision renders nothing).
+  const validityChangeAt = nextValidityChange(
+    found.cert
+      ? [...entries.map((e) => e.cert), found.cert]
+      : entries.map((e) => e.cert),
+  );
+  useEffect(() => {
+    if (validityChangeAt === null) return;
+    const delay = Math.min(validityChangeAt - Date.now() + 1000, 2_147_483_647); // setTimeout's int32 limit
+    const timer = window.setTimeout(() => setExpiryCheck((n) => n + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [validityChangeAt]);
   const capsReady = caps !== null;
   const storeReady = !osStoreKind || storeCerts !== null || storeError;
   const noDriver = pkcs11Supported && libraries.length === 0;
@@ -716,14 +733,6 @@ export function useHardwareKeyFlow({
     parameters.requireToken,
     onParameterChange,
   ]);
-
-  // A new slot clears the listings; re-read the shown modules so their IDs come back before a PIN.
-  const listedSlot = useRef(parameters.pkcs11Slot);
-  useEffect(() => {
-    if (listedSlot.current === parameters.pkcs11Slot) return;
-    listedSlot.current = parameters.pkcs11Slot;
-    shownPaths.forEach((path) => void loadTokenInfo(path));
-  }, [parameters.pkcs11Slot]);
 
   const previousStatus = useRef(status);
   useEffect(() => {
@@ -1113,7 +1122,6 @@ export function useHardwareKeyFlow({
       onParameterChange("pkcs11Slot", slot);
       cancelPendingUnlock();
       setUnlocked({});
-      setTokenInfo({});
       setPinFor(null);
       if (paramsRef.current.password) onParameterChange("password", "");
     },
