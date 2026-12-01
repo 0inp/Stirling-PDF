@@ -116,6 +116,7 @@ import EyeOff from "lucide-static/icons/eye-off.svg?react";
 import Factory from "lucide-static/icons/factory.svg?react";
 import File from "lucide-static/icons/file.svg?react";
 import FileDigit from "lucide-static/icons/file-digit.svg?react";
+import FileKey from "lucide-static/icons/file-key.svg?react";
 import FileLock from "lucide-static/icons/file-lock.svg?react";
 import FileOutput from "lucide-static/icons/file-output.svg?react";
 import FilePen from "lucide-static/icons/file-pen.svg?react";
@@ -126,6 +127,7 @@ import FileUp from "lucide-static/icons/file-up.svg?react";
 import FileX from "lucide-static/icons/file-x.svg?react";
 import Files from "lucide-static/icons/files.svg?react";
 import Film from "lucide-static/icons/film.svg?react";
+import Fingerprint from "lucide-static/icons/fingerprint.svg?react";
 import FlaskConical from "lucide-static/icons/flask-conical.svg?react";
 import FlipHorizontal2 from "lucide-static/icons/flip-horizontal-2.svg?react";
 import Folder from "lucide-static/icons/folder.svg?react";
@@ -158,6 +160,7 @@ import Highlighter from "lucide-static/icons/highlighter.svg?react";
 import Hotel from "lucide-static/icons/hotel.svg?react";
 import House from "lucide-static/icons/house.svg?react";
 import HousePlus from "lucide-static/icons/house-plus.svg?react";
+import IdCard from "lucide-static/icons/id-card.svg?react";
 import Image from "lucide-static/icons/image.svg?react";
 import ImagePlus from "lucide-static/icons/image-plus.svg?react";
 import Images from "lucide-static/icons/images.svg?react";
@@ -560,6 +563,7 @@ export const ICONS = {
   factory: { Component: Factory, kind: "lucide" },
   file: { Component: File, kind: "lucide" },
   "file-digit": { Component: FileDigit, kind: "lucide" },
+  "file-key": { Component: FileKey, kind: "lucide" },
   "file-lock": { Component: FileLock, kind: "lucide" },
   "file-output": { Component: FileOutput, kind: "lucide" },
   "file-pen": { Component: FilePen, kind: "lucide" },
@@ -570,6 +574,7 @@ export const ICONS = {
   "file-x": { Component: FileX, kind: "lucide" },
   files: { Component: Files, kind: "lucide" },
   film: { Component: Film, kind: "lucide" },
+  fingerprint: { Component: Fingerprint, kind: "lucide" },
   "flask-conical": { Component: FlaskConical, kind: "lucide" },
   "flip-horizontal-2": { Component: FlipHorizontal2, kind: "lucide" },
   folder: { Component: Folder, kind: "lucide" },
@@ -602,6 +607,7 @@ export const ICONS = {
   hotel: { Component: Hotel, kind: "lucide" },
   house: { Component: House, kind: "lucide" },
   "house-plus": { Component: HousePlus, kind: "lucide" },
+  "id-card": { Component: IdCard, kind: "lucide" },
   image: { Component: Image, kind: "lucide" },
   "image-plus": { Component: ImagePlus, kind: "lucide" },
   images: { Component: Images, kind: "lucide" },

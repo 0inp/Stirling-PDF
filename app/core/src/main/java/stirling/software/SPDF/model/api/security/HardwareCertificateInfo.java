@@ -8,7 +8,8 @@ package stirling.software.SPDF.model.api.security;
  * software tokens, and a Windows store key whose provider does not report where it is held. {@code
  * sha256} is the certificate's SHA-256 fingerprint in lowercase hex, which a sign request can pass
  * back as {@code expectedCertificateSha256}. {@code displaySubject} is the subject as a visible
- * signature's certificate details line writes it.
+ * signature's certificate details line writes it. {@code device} names what holds the key, null
+ * where the source cannot read it (the server certificate, a PKCS#11 token).
  */
 public record HardwareCertificateInfo(
         String alias,
@@ -25,4 +26,26 @@ public record HardwareCertificateInfo(
         boolean expired,
         boolean notYetValid,
         Boolean onToken,
-        String sha256) {}
+        String sha256,
+        HardwareKeyDevice device) {
+
+    public HardwareCertificateInfo withDevice(HardwareKeyDevice newDevice) {
+        return new HardwareCertificateInfo(
+                alias,
+                source,
+                subject,
+                displaySubject,
+                issuer,
+                subjectCommonName,
+                issuerCommonName,
+                serialNumber,
+                keyAlgorithm,
+                notBefore,
+                notAfter,
+                expired,
+                notYetValid,
+                onToken,
+                sha256,
+                newDevice);
+    }
+}
