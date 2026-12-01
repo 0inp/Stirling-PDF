@@ -41,18 +41,18 @@ public final class MacKeychainProvider extends Provider {
     }
 
     /**
-     * Lower-case hex SHA-256 of each certificate on an inserted smart card or security key, safe to
-     * poll: it queries only the token access group and never loads a keystore. Empty when
-     * Security.framework is unavailable or the query fails.
+     * Lower-case hex SHA-256 of each identity's certificate on an inserted smart card or security
+     * key, or else in the keychain search list. Safe to poll: it reads certificates only and never
+     * loads a keystore. Empty when Security.framework is unavailable or the query fails.
      */
-    public static Optional<List<String>> tokenCertificateFingerprints() {
+    public static Optional<List<String>> identityFingerprints(boolean onToken) {
         MacSecurity security = MacSecurity.get();
         if (security == null) {
             return Optional.empty();
         }
         try {
             List<String> fingerprints = new ArrayList<>();
-            for (byte[] der : security.tokenCertificates()) {
+            for (byte[] der : security.identityCertificates(onToken)) {
                 fingerprints.add(
                         HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(der)));
             }

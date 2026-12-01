@@ -217,9 +217,12 @@ final class MacSecurity {
         return new ArrayList<>(byCert.values());
     }
 
-    /** Certificates of the identities on inserted tokens only: one query, no key is touched. */
-    List<byte[]> tokenCertificates() throws Exception {
-        return queryIdentities(true).stream().map(Identity::certificateDer).toList();
+    /**
+     * Certificates of the identities on inserted tokens, or else of those in the keychain search
+     * list: one query, no key is touched.
+     */
+    List<byte[]> identityCertificates(boolean onToken) throws Exception {
+        return queryIdentities(onToken).stream().map(Identity::certificateDer).toList();
     }
 
     private List<Identity> queryIdentities(boolean tokensOnly) throws Exception {

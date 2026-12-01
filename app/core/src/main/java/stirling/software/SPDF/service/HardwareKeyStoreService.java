@@ -652,11 +652,15 @@ public class HardwareKeyStoreService {
                 return Optional.empty();
             }
         } else if (macKeychainSupported()) {
-            Optional<List<String>> tokens = MacKeychainProvider.tokenCertificateFingerprints();
-            if (tokens.isEmpty()) {
+            // The keychain listing offers software identities too, so one imported or deleted
+            // while the picker waits must change the revision as well.
+            Optional<List<String>> tokens = MacKeychainProvider.identityFingerprints(true);
+            Optional<List<String>> keychain = MacKeychainProvider.identityFingerprints(false);
+            if (tokens.isEmpty() || keychain.isEmpty()) {
                 return Optional.empty();
             }
             tokens.get().forEach(fingerprint -> facts.add("keychain-token:" + fingerprint));
+            keychain.get().forEach(fingerprint -> facts.add("keychain:" + fingerprint));
         }
         facts.addAll(pkcs11Tokens.presenceFacts());
         return Optional.of(new HardwarePresence(PresenceRevision.of(facts)));
