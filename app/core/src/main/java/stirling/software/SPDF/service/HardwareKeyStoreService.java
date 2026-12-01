@@ -649,12 +649,12 @@ public class HardwareKeyStoreService {
     public Optional<HardwarePresence> presence() {
         List<String> facts = new ArrayList<>();
         if (windowsStoreSupported()) {
-            Optional<List<String>> store = WindowsKeyLocation.storeThumbprints();
+            Optional<List<String>> store = WindowsKeyLocation.storeFacts();
             SmartCardReaders pcsc = SmartCardReaders.get();
             if (store.isEmpty() || pcsc == null) {
                 return Optional.empty();
             }
-            store.get().forEach(thumbprint -> facts.add("store:" + thumbprint));
+            store.get().forEach(fact -> facts.add("store:" + fact));
             try {
                 facts.addAll(readerFacts(pcsc.readers()));
             } catch (Throwable t) {

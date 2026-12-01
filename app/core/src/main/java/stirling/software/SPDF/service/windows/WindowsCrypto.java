@@ -22,7 +22,7 @@ import java.util.OptionalInt;
  * Bindings to crypt32, ncrypt and advapi32 that read where the private key of a certificate in the
  * current user's personal store is held, and what the store holds. Every call is silent: nothing
  * here opens a PIN prompt or touches key material, and {@link #keyProvider} and {@link
- * #storeThumbprints} never open a key at all, so they answer with the card out.
+ * #storeCertificates} never open a key at all, so they answer with the card out.
  */
 final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
 
@@ -241,10 +241,12 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
     }
 
     /**
-     * Lower-case hex SHA-1 thumbprints of every certificate in the current user's personal store.
+     * Every certificate in the current user's personal store with the key its {@code
+     * CERT_KEY_PROV_INFO_PROP_ID} names, so a key associated with a certificate already in the
+     * store (a PFX import does this) is seen even though the thumbprint is unchanged.
      */
-    List<String> storeThumbprints() throws Throwable {
-        List<String> thumbprints = new ArrayList<>();
+    List<StoreCertificate> storeCertificates() throws Throwable {
+        List<StoreCertificate> certificates = new ArrayList<>();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment store =
                     (MemorySegment) certOpenSystemStore.invokeExact(0L, wide(arena, "MY"));
@@ -266,15 +268,27 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
                                     certGetCertificateContextProperty.invokeExact(
                                             context, CERT_SHA1_HASH_PROP_ID, hash, size);
                     if (ok != 0 && size.get(JAVA_INT, 0) == SHA1_LENGTH) {
-                        thumbprints.add(HexFormat.of().formatHex(hash.toArray(JAVA_BYTE)));
+                        certificates.add(
+                                new StoreCertificate(
+                                        HexFormat.of().formatHex(hash.toArray(JAVA_BYTE)),
+                                        keyLink(context)));
                     }
                 }
             } finally {
                 int ignored = (int) certCloseStore.invokeExact(store, 0);
             }
         }
-        return thumbprints;
+        return certificates;
     }
+
+    /** {@code key} is null when the certificate names no private key. */
+    record StoreCertificate(String thumbprint, KeyLink key) {}
+
+    /**
+     * The persisted {@code CRYPT_KEY_PROV_INFO} of a certificate. A null name means the property
+     * left that pointer unset.
+     */
+    record KeyLink(String provider, String container, int providerType, int keySpec, int flags) {}
 
     record KeyProvider(String name, int providerType, OptionalInt implType) {}
 
@@ -334,6 +348,10 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
         return pointer.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_16LE);
     }
 
+    private static String readWideOrNull(MemorySegment pointer) {
+        return pointer.equals(MemorySegment.NULL) ? null : readWide(pointer);
+    }
+
     private OptionalInt implTypeInStore(Arena arena, MemorySegment store, byte[] sha1)
             throws Throwable {
         MemorySegment certContext = findBySha1(arena, store, sha1);
@@ -366,6 +384,22 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
                         certGetCertificateContextProperty.invokeExact(
                                 certContext, CERT_KEY_PROV_INFO_PROP_ID, buffer, size);
         return ok == 0 ? null : buffer;
+    }
+
+    private KeyLink keyLink(MemorySegment certContext) throws Throwable {
+        // Per certificate, so a large store does not hold every property buffer until it closes.
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment provInfo = keyProvInfo(arena, certContext);
+            if (provInfo == null) {
+                return null;
+            }
+            return new KeyLink(
+                    readWideOrNull(provInfo.get(ADDRESS, PROV_INFO_PROV_NAME)),
+                    readWideOrNull(provInfo.get(ADDRESS, PROV_INFO_CONTAINER_NAME)),
+                    provInfo.get(JAVA_INT, PROV_INFO_PROV_TYPE),
+                    provInfo.get(JAVA_INT, PROV_INFO_KEY_SPEC),
+                    provInfo.get(JAVA_INT, PROV_INFO_FLAGS));
+        }
     }
 
     private OptionalInt implTypeOfKey(Arena arena, MemorySegment provInfo) throws Throwable {
