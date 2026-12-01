@@ -194,7 +194,7 @@ class HardwareKeyStoreServiceTest {
                         HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN)) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> service(null).resolveSigningAlias(ks, " ", source, false));
+                    () -> service(null).resolveSigningAlias(ks, " ", source, false, null));
         }
     }
 
@@ -208,7 +208,7 @@ class HardwareKeyStoreServiceTest {
                 "sign",
                 service(null)
                         .resolveSigningAlias(
-                                ks, null, HardwareKeyStoreService.SOURCE_PKCS11, false));
+                                ks, null, HardwareKeyStoreService.SOURCE_PKCS11, false, null));
     }
 
     @Test
@@ -220,7 +220,11 @@ class HardwareKeyStoreServiceTest {
                 () ->
                         service(null)
                                 .resolveSigningAlias(
-                                        ks, null, HardwareKeyStoreService.SOURCE_PKCS11, false));
+                                        ks,
+                                        null,
+                                        HardwareKeyStoreService.SOURCE_PKCS11,
+                                        false,
+                                        null));
     }
 
     @Test
@@ -237,7 +241,8 @@ class HardwareKeyStoreServiceTest {
                                         ks,
                                         "encrypt",
                                         HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
-                                        false));
+                                        false,
+                                        null));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
@@ -246,12 +251,17 @@ class HardwareKeyStoreServiceTest {
                                         ks,
                                         "missing",
                                         HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
-                                        false));
+                                        false,
+                                        null));
         assertEquals(
                 "sign",
                 service(null)
                         .resolveSigningAlias(
-                                ks, "sign", HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN, false));
+                                ks,
+                                "sign",
+                                HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
+                                false,
+                                null));
     }
 
     @Test
@@ -272,17 +282,22 @@ class HardwareKeyStoreServiceTest {
                                         ks,
                                         "dsa",
                                         HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
-                                        false));
+                                        false,
+                                        null));
         assertEquals(
                 "ec",
                 service(null)
                         .resolveSigningAlias(
-                                ks, "ec", HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN, false));
+                                ks,
+                                "ec",
+                                HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
+                                false,
+                                null));
         assertEquals(
                 "dsa",
                 service(null)
                         .resolveSigningAlias(
-                                ks, "dsa", HardwareKeyStoreService.SOURCE_PKCS11, false));
+                                ks, "dsa", HardwareKeyStoreService.SOURCE_PKCS11, false, null));
     }
 
     @Test
@@ -298,13 +313,51 @@ class HardwareKeyStoreServiceTest {
                                                 ks,
                                                 "id",
                                                 HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
-                                                true));
+                                                true,
+                                                null));
         assertTrue(error.getMessage().contains("not connected"), error.getMessage());
         assertEquals(
                 "id",
                 service(null)
                         .resolveSigningAlias(
-                                ks, "id", HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN, false));
+                                ks,
+                                "id",
+                                HardwareKeyStoreService.SOURCE_MACOS_KEYCHAIN,
+                                false,
+                                null));
+    }
+
+    @Test
+    void tokenSigningFindsThePickedCertificateByFingerprintWhenItsAliasChangedAtLogin()
+            throws Exception {
+        X509Certificate picked = withEncoding(new byte[] {1});
+        X509Certificate other = withEncoding(new byte[] {2});
+        KeyStore ks = keyStore(List.of("id/CN=CA/1", "id/CN=CA/2"), List.of(other, picked));
+        assertEquals(
+                "id/CN=CA/2",
+                service(null)
+                        .resolveSigningAlias(
+                                ks,
+                                "id",
+                                HardwareKeyStoreService.SOURCE_PKCS11,
+                                false,
+                                HardwareKeyStoreService.sha256(picked).toUpperCase()));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        service(null)
+                                .resolveSigningAlias(
+                                        ks,
+                                        "id",
+                                        HardwareKeyStoreService.SOURCE_PKCS11,
+                                        false,
+                                        "00".repeat(32)));
+    }
+
+    private static X509Certificate withEncoding(byte[] der) throws Exception {
+        X509Certificate cert = withKeyUsage(null);
+        when(cert.getEncoded()).thenReturn(der);
+        return cert;
     }
 
     private static KeyStore keyStore(List<String> aliases, List<X509Certificate> certs)

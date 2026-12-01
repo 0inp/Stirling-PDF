@@ -268,7 +268,25 @@ const HardwareCertificateSettings = ({
       : identityFromRecent(card.target);
     const isToken = card.target.source === "PKCS11";
     let footer = null;
-    if (card.status === "locked" && isToken) {
+    if (card.status === "locked" && isToken && card.pinPad) {
+      // Its IDs stay private until login, and the reader takes the PIN: open it from the reader.
+      footer = (
+        <Stack gap="xs" align="flex-start">
+          <p className="signer-note">
+            {t("certSign.signer.pinPad", "Enter the PIN on your card reader")}
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={flow.unlockCard}
+            loading={flow.unlock.submitting}
+            disabled={disabled}
+          >
+            {t("certSign.signer.unlock", "Unlock")}
+          </Button>
+        </Stack>
+      );
+    } else if (card.status === "locked" && isToken) {
       footer = pinForm(
         card.pinDevice || yourKey,
         flow.activePath,
@@ -327,9 +345,14 @@ const HardwareCertificateSettings = ({
       );
       break;
     case "readError":
-      main = errorNote(
-        t("certSign.signer.listError", "Couldn't read your IDs."),
-        flow.refresh,
+      main = (
+        <Stack gap="sm">
+          {errorNote(
+            t("certSign.signer.listError", "Couldn't read your IDs."),
+            flow.refresh,
+          )}
+          {keyNotListed}
+        </Stack>
       );
       break;
     case "card":
