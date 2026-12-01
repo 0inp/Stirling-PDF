@@ -135,6 +135,37 @@ describe("IDs read after a PIN", () => {
     expect(result.current.unlock.submitting).toBe(false);
   });
 
+  it("are retired when the PIN reply lands just before a listing of another card", async () => {
+    tokens = [card(1, "A")];
+    const { result } = renderHook(useFlow);
+    await waitFor(() =>
+      expect(result.current.lockedTokens.length).toBeGreaterThan(0),
+    );
+    let reply!: (certs: HardwareCertificateInfo[]) => void;
+    vi.mocked(listPkcs11Certificates).mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    );
+    let relisted!: (tokens: Pkcs11TokenInfo[]) => void;
+    vi.mocked(listPkcs11Tokens).mockReturnValueOnce(
+      new Promise((resolve) => {
+        relisted = resolve;
+      }),
+    );
+    act(() => result.current.setPin("123456"));
+    act(() => result.current.unlockToken(result.current.lockedTokens[0].key));
+    act(() => result.current.refresh());
+
+    // The reply is accepted first, then the listing shows another card, with no render between.
+    await act(async () => {
+      reply(tokenCerts("next", [NITRO_B]));
+      await Promise.resolve();
+      relisted([card(1, "B")]);
+    });
+    expect(listed(result.current)).not.toContain(NITRO_B.alias);
+  });
+
   it("are rejected when the new listing and the PIN reply land before a render", async () => {
     tokens = [card(1, "A")];
     const { result } = renderHook(useFlow);

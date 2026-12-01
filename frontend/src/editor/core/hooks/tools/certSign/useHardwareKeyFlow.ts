@@ -382,6 +382,9 @@ export function useHardwareKeyFlow({
       return !now || read.token === null || tokenIdentity(now) !== read.token;
     });
     if (!stale.length) return;
+    const kept = { ...unlockedRef.current };
+    stale.forEach(([key]) => delete kept[key]);
+    unlockedRef.current = kept;
     setUnlocked((prev) => {
       const next = { ...prev };
       stale.forEach(([key]) => delete next[key]);
@@ -912,15 +915,13 @@ export function useHardwareKeyFlow({
           pin: pinPad ? undefined : pin,
         });
         if (stale()) return dropReply();
-        setUnlocked((prev) => ({
-          ...prev,
-          [unlockKey(path, slot)]: {
-            path,
-            slot,
-            certs,
-            token: tokenAtStart,
-          },
-        }));
+        const read: UnlockedRead = { path, slot, certs, token: tokenAtStart };
+        // In the ref at once: a listing that lands before the next render must be able to retire it.
+        unlockedRef.current = {
+          ...unlockedRef.current,
+          [unlockKey(path, slot)]: read,
+        };
+        setUnlocked((prev) => ({ ...prev, [unlockKey(path, slot)]: read }));
         setPinFor({ path, slot });
         setUnlock((prev) => ({ ...prev, submitting: false, problem: null }));
         if (!caps?.detectedLibraries.some((l) => l.path === path)) {
