@@ -846,11 +846,7 @@ export const StoreReadErrorReturning: Story = {
       ),
     );
     const picker = await phaseIs(context, "picker");
-    await picker.findAllByTestId(
-      "signer-locked-token",
-      undefined,
-      STAGE_TIMEOUT,
-    );
+    await picker.findByTestId("signer-picker", undefined, STAGE_TIMEOUT);
     await picker.findByText("Couldn't read your IDs.");
   },
 };
