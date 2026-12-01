@@ -385,8 +385,11 @@ public class HardwareKeyStoreService {
      * logs the session out so the PIN-authenticated session does not outlive the request. The
      * provider stays cached (logout is C_Logout, not C_Finalize) so the next call reuses the same
      * C_Initialize. Single-user desktop model - logout is best-effort.
+     *
+     * @param slot the slot ID logged into, null when it could not be read without a PIN
      */
-    public record Pkcs11Session(KeyStore keyStore, Provider provider) implements AutoCloseable {
+    public record Pkcs11Session(KeyStore keyStore, Provider provider, Long slot)
+            implements AutoCloseable {
         @Override
         public void close() {
             if (provider instanceof java.security.AuthProvider authProvider) {
@@ -434,7 +437,7 @@ public class HardwareKeyStoreService {
         try {
             KeyStore ks = KeyStore.getInstance("PKCS11", provider);
             ks.load(null, loginPin);
-            return new Pkcs11Session(ks, provider);
+            return new Pkcs11Session(ks, provider, loginSlot);
         } catch (Exception e) {
             // A wrong PIN must not be retried: a second C_Login would burn the token's retry
             // counter twice per attempt and can lock the token. Only rebuild on provider/init
@@ -449,7 +452,7 @@ public class HardwareKeyStoreService {
                 throwIfTokenProblem(retryFailure, libraryPath, loginSlot);
                 throw retryFailure;
             }
-            return new Pkcs11Session(ks, fresh);
+            return new Pkcs11Session(ks, fresh, loginSlot);
         }
     }
 
@@ -548,14 +551,19 @@ public class HardwareKeyStoreService {
     public List<HardwareCertificateInfo> listPkcs11Certificates(
             String libraryPath, Long slot, char[] pin) throws Exception {
         try (Pkcs11Session session = openPkcs11(libraryPath, slot, pin)) {
+            // With no slot given, resolving again could pick a token plugged in since login.
             HardwareKeyDevice device =
-                    slotState(libraryPath, slot)
-                            .map(state -> pkcs11Device(libraryPath, state.info(), state.token()))
-                            .orElse(null);
+                    session.slot() == null ? null : slotDevice(libraryPath, session.slot());
             return listSigningCertificates(session.keyStore(), SOURCE_PKCS11).stream()
                     .map(info -> info.withDevice(device))
                     .toList();
         }
+    }
+
+    private HardwareKeyDevice slotDevice(String libraryPath, long slot) {
+        return slotState(libraryPath, slot)
+                .map(state -> pkcs11Device(libraryPath, state.info(), state.token()))
+                .orElse(null);
     }
 
     /**
@@ -755,12 +763,30 @@ public class HardwareKeyStoreService {
      * keychain identity must still be on the smart card or security key the user picked: the same
      * certificate in the login keychain answers to the same alias once the token is removed.
      *
+     * <p>On a PKCS#11 token, {@code expectedSha256} wins over the alias when a signing entry has
+     * that fingerprint: an alias read before login can name nothing once logged in, because a
+     * certificate visible only after login that shares its label lengthens it to {@code
+     * label/issuer/serial}.
+     *
+     * @param expectedSha256 hex SHA-256 of the certificate the user picked, or null
      * @throws IllegalArgumentException when no alias can be chosen, it names no usable entry, or a
      *     required token is not present
      */
     public String resolveSigningAlias(
-            KeyStore ks, String requestedAlias, String source, boolean requireToken)
+            KeyStore ks,
+            String requestedAlias,
+            String source,
+            boolean requireToken,
+            String expectedSha256)
             throws GeneralSecurityException {
+        if (SOURCE_PKCS11.equals(source) && expectedSha256 != null && !expectedSha256.isBlank()) {
+            for (String alias : signingAliases(ks, source)) {
+                if (sha256((X509Certificate) ks.getCertificate(alias))
+                        .equalsIgnoreCase(expectedSha256.strip())) {
+                    return alias;
+                }
+            }
+        }
         if (requestedAlias == null || requestedAlias.isBlank()) {
             if (SOURCE_PKCS11.equals(source)) {
                 List<String> candidates = signingAliases(ks, source);
