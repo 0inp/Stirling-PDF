@@ -10,6 +10,7 @@ import {
   listWindowsCertificates,
   type HardwareCertificateInfo,
   type HardwareErrorCode,
+  type HardwarePresence,
   type HardwareSigningCapabilities,
   type Pkcs11LibraryInfo,
   type Pkcs11TokenInfo,
@@ -118,6 +119,10 @@ export interface SignerCardModel {
 
 const PRESENCE_POLL_MS = 1500;
 const STORE_POLL_MS = 3000;
+const RELIST_AT_LEAST_EVERY_MS = 15_000;
+/** Failed presence reads in a row before polling falls back to re-listing on every tick. */
+const PRESENCE_MISSES_BEFORE_FALLBACK = 3;
+const POLLS_BEFORE_PRESENCE_RETRY = 10;
 const MAX_WAIT_MS = 2 * 60 * 1000;
 
 const isOsStoreKind = (
@@ -979,6 +984,9 @@ export function useHardwareKeyFlow({
     const started = Date.now();
     const controller = new AbortController();
     let lastRevision: string | null = null;
+    let lastRelistAt = 0;
+    let presenceMisses = 0;
+    let fallbackPolls = 0;
     let busy = false;
     // A forced re-list asked for while a check runs: done once that check ends, not dropped.
     let forcePending = false;
@@ -993,29 +1001,42 @@ export function useHardwareKeyFlow({
       }
       if (document.hidden) return;
       busy = true;
+      const relist = async () => {
+        lastRelistAt = Date.now();
+        return relistRef.current(controller.signal);
+      };
       try {
+        let presence: HardwarePresence | null = null;
         if (presenceSupported.current !== false) {
-          const presence = await getHardwarePresence(controller.signal);
-          if (presence === null) {
-            presenceSupported.current = false;
-          } else {
+          presence = await getHardwarePresence(controller.signal);
+          if (presence) {
             presenceSupported.current = true;
-            // The first answer also re-lists: a key may have arrived since the last listing.
-            // A revision counts as seen only once its re-list succeeded, so a failed read retries.
-            if (force || presence.revision !== lastRevision) {
-              // Confirmed after the re-list: a key pulled and put back during it would otherwise
-              // leave the revision unchanged over a listing that missed it.
-              if (await relistRef.current(controller.signal)) {
-                const after = await getHardwarePresence(controller.signal);
-                if (after?.revision === presence.revision) {
-                  lastRevision = presence.revision;
-                }
-              }
+            presenceMisses = 0;
+          } else if (++presenceMisses >= PRESENCE_MISSES_BEFORE_FALLBACK) {
+            presenceSupported.current = false;
+          }
+        } else if (++fallbackPolls % POLLS_BEFORE_PRESENCE_RETRY === 0) {
+          // A platform that could not be watched may be watchable now (a reader plugged in).
+          presenceSupported.current = null;
+          presenceMisses = 0;
+        }
+        if (presence) {
+          // The first answer also re-lists: a key may have arrived since the last listing.
+          // A revision counts as seen only once its re-list succeeded, so a failed read retries.
+          // Still re-listed now and then: a key pulled and put back between two reads can leave
+          // the revision unchanged over a listing that missed it.
+          const due =
+            force ||
+            presence.revision !== lastRevision ||
+            Date.now() - lastRelistAt >= RELIST_AT_LEAST_EVERY_MS;
+          if (due && (await relist())) {
+            const after = await getHardwarePresence(controller.signal);
+            if (after?.revision === presence.revision) {
+              lastRevision = presence.revision;
             }
           }
-        }
-        if (presenceSupported.current === false) {
-          await relistRef.current(controller.signal);
+        } else {
+          await relist();
         }
       } catch {
         // The next tick tries again; a poll never reports errors.
