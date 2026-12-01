@@ -12,20 +12,25 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.OptionalInt;
 
 /**
  * Bindings to crypt32, ncrypt and advapi32 that read where the private key of a certificate in the
- * current user's personal store is held. Every call is silent: nothing here opens a PIN prompt or
- * touches key material, and {@link #keyProvider} never opens a key at all, so it answers with the
- * card out.
+ * current user's personal store is held, and what the store holds. Every call is silent: nothing
+ * here opens a PIN prompt or touches key material, and {@link #keyProvider} and {@link
+ * #storeThumbprints} never open a key at all, so they answer with the card out.
  */
 final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
 
     private static final int ENCODING_X509_AND_PKCS7 = 0x00010001;
     private static final int CERT_FIND_SHA1_HASH = 0x00010000;
     private static final int CERT_KEY_PROV_INFO_PROP_ID = 2;
+    private static final int CERT_SHA1_HASH_PROP_ID = 3;
+    private static final int SHA1_LENGTH = 20;
     private static final int CRYPT_VERIFYCONTEXT = 0xF0000000;
     private static final int CERT_NCRYPT_KEY_SPEC = 0xFFFFFFFF;
     private static final int CRYPT_MACHINE_KEYSET = 0x20;
@@ -48,6 +53,7 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
 
     private final MethodHandle certOpenSystemStore;
     private final MethodHandle certFindCertificateInStore;
+    private final MethodHandle certEnumCertificatesInStore;
     private final MethodHandle certGetCertificateContextProperty;
     private final MethodHandle certFreeCertificateContext;
     private final MethodHandle certCloseStore;
@@ -78,6 +84,12 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
                         "CertFindCertificateInStore",
                         FunctionDescriptor.of(
                                 ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+        certEnumCertificatesInStore =
+                bind(
+                        linker,
+                        crypt32,
+                        "CertEnumCertificatesInStore",
+                        FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
         certGetCertificateContextProperty =
                 bind(
                         linker,
@@ -226,6 +238,42 @@ final class WindowsCrypto implements WindowsKeyLocation.ImplTypeLookup {
                 int ignored = (int) certCloseStore.invokeExact(store, 0);
             }
         }
+    }
+
+    /**
+     * Lower-case hex SHA-1 thumbprints of every certificate in the current user's personal store.
+     */
+    List<String> storeThumbprints() throws Throwable {
+        List<String> thumbprints = new ArrayList<>();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment store =
+                    (MemorySegment) certOpenSystemStore.invokeExact(0L, wide(arena, "MY"));
+            if (store.equals(MemorySegment.NULL)) {
+                throw new IllegalStateException("The personal certificate store did not open");
+            }
+            try {
+                MemorySegment hash = arena.allocate(SHA1_LENGTH);
+                MemorySegment size = arena.allocate(JAVA_INT);
+                MemorySegment context = MemorySegment.NULL;
+                // CertEnumCertificatesInStore frees the previous context on each call and the last.
+                while (!(context =
+                                (MemorySegment)
+                                        certEnumCertificatesInStore.invokeExact(store, context))
+                        .equals(MemorySegment.NULL)) {
+                    size.set(JAVA_INT, 0, SHA1_LENGTH);
+                    int ok =
+                            (int)
+                                    certGetCertificateContextProperty.invokeExact(
+                                            context, CERT_SHA1_HASH_PROP_ID, hash, size);
+                    if (ok != 0 && size.get(JAVA_INT, 0) == SHA1_LENGTH) {
+                        thumbprints.add(HexFormat.of().formatHex(hash.toArray(JAVA_BYTE)));
+                    }
+                }
+            } finally {
+                int ignored = (int) certCloseStore.invokeExact(store, 0);
+            }
+        }
+        return thumbprints;
     }
 
     record KeyProvider(String name, int providerType, OptionalInt implType) {}

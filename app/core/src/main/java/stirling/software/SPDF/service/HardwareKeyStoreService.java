@@ -42,12 +42,14 @@ import stirling.software.SPDF.exception.HardwareTokenException.Code;
 import stirling.software.SPDF.model.api.security.HardwareCertificateInfo;
 import stirling.software.SPDF.model.api.security.HardwareKeyDevice;
 import stirling.software.SPDF.model.api.security.HardwareKeyKind;
+import stirling.software.SPDF.model.api.security.HardwarePresence;
 import stirling.software.SPDF.model.api.security.HardwareSigningCapabilities;
 import stirling.software.SPDF.model.api.security.HardwareSigningCapabilities.Pkcs11LibraryInfo;
 import stirling.software.SPDF.model.api.security.Pkcs11TokenInfo;
 import stirling.software.SPDF.pdf.signature.DistinguishedNames;
 import stirling.software.SPDF.service.keysource.KeySources;
 import stirling.software.SPDF.service.keysource.PinFailures;
+import stirling.software.SPDF.service.keysource.PresenceRevision;
 import stirling.software.SPDF.service.macos.MacKeychainProvider;
 import stirling.software.SPDF.service.pkcs11.Pkcs11Module;
 import stirling.software.SPDF.service.pkcs11.Pkcs11Tokens;
@@ -615,6 +617,54 @@ public class HardwareKeyStoreService {
 
     private static String emptyToNull(String value) {
         return value == null || value.isEmpty() ? null : value;
+    }
+
+    // ---------------------------------------------------------------------
+    // Presence
+    // ---------------------------------------------------------------------
+
+    /**
+     * A revision of what is connected, cheap enough to poll every second or two. It never loads a
+     * keystore (SunMSCAPI's load can open dialogs) and never opens a PKCS#11 module that a listing
+     * has not already opened. Empty when this platform's own store cannot be watched, so the caller
+     * falls back to re-listing it.
+     */
+    public Optional<HardwarePresence> presence() {
+        List<String> facts = new ArrayList<>();
+        if (windowsStoreSupported()) {
+            Optional<List<String>> store = WindowsKeyLocation.storeThumbprints();
+            SmartCardReaders pcsc = SmartCardReaders.get();
+            if (store.isEmpty() || pcsc == null) {
+                return Optional.empty();
+            }
+            store.get().forEach(thumbprint -> facts.add("store:" + thumbprint));
+            try {
+                facts.addAll(readerFacts(pcsc.readers()));
+            } catch (Throwable t) {
+                return Optional.empty();
+            }
+        } else if (macKeychainSupported()) {
+            Optional<List<String>> tokens = MacKeychainProvider.tokenCertificateFingerprints();
+            if (tokens.isEmpty()) {
+                return Optional.empty();
+            }
+            tokens.get().forEach(fingerprint -> facts.add("keychain-token:" + fingerprint));
+        }
+        facts.addAll(pkcs11Tokens.presenceFacts());
+        return Optional.of(new HardwarePresence(PresenceRevision.of(facts)));
+    }
+
+    static List<String> readerFacts(List<SmartCardReaders.Reader> readers) {
+        return readers.stream()
+                .map(
+                        r ->
+                                "reader:"
+                                        + r.name()
+                                        + ":"
+                                        + (r.cardPresent() ? "card" : "empty")
+                                        + ":"
+                                        + r.events())
+                .toList();
     }
 
     /**

@@ -2,6 +2,8 @@ package stirling.software.SPDF.service.windows;
 
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
+import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 import stirling.software.SPDF.model.api.security.HardwareKeyDevice;
@@ -54,6 +56,23 @@ public final class WindowsKeyLocation {
                     : KeySources.windowsDevice(provider.name(), provider.implType());
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /**
+     * Lower-case hex SHA-1 thumbprints of the personal store, read without loading it as a
+     * keystore: SunMSCAPI's load re-acquires keys without the silent flag and can open dialogs.
+     * Empty when the bindings are unavailable.
+     */
+    public static Optional<List<String>> storeThumbprints() {
+        WindowsCrypto crypto = WindowsCrypto.get();
+        if (crypto == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(crypto.storeThumbprints());
+        } catch (Throwable t) {
+            return Optional.empty();
         }
     }
 

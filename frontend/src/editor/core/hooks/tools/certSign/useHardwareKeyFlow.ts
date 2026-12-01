@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CertSignParameters } from "@editor/hooks/tools/certSign/useCertSignParameters";
 import {
+  getHardwarePresence,
   getHardwareSigningCapabilities,
   hardwareErrorCode,
   listMacKeychainCertificates,
@@ -101,7 +102,8 @@ export interface SignerCardModel {
   pinDevice: string;
 }
 
-const POLL_MS = 3000;
+const PRESENCE_POLL_MS = 1500;
+const STORE_POLL_MS = 3000;
 const MAX_WAIT_MS = 2 * 60 * 1000;
 
 const isOsStoreKind = (
@@ -255,6 +257,7 @@ export function useHardwareKeyFlow({
 
   const paramsRef = useRef(parameters);
   paramsRef.current = parameters;
+  const presenceSupported = useRef<boolean | null>(null);
   const storeInFlight = useRef<AbortController | null>(null);
 
   const osStoreKind: OsStoreKind | null = caps?.windowsStoreSupported
@@ -788,6 +791,7 @@ export function useHardwareKeyFlow({
     setStillWaiting(false);
     const started = Date.now();
     const controller = new AbortController();
+    let lastRevision: string | null = null;
     let busy = false;
     let stopped = false;
     let timer: number | undefined;
@@ -796,7 +800,22 @@ export function useHardwareKeyFlow({
       if (busy || document.hidden) return;
       busy = true;
       try {
-        await relistRef.current(controller.signal);
+        if (presenceSupported.current !== false) {
+          const presence = await getHardwarePresence(controller.signal);
+          if (presence === null) {
+            presenceSupported.current = false;
+          } else {
+            presenceSupported.current = true;
+            // The first answer also re-lists: a key may have arrived since the last listing.
+            if (presence.revision !== lastRevision) {
+              await relistRef.current(controller.signal);
+            }
+            lastRevision = presence.revision;
+          }
+        }
+        if (presenceSupported.current === false) {
+          await relistRef.current(controller.signal);
+        }
       } catch {
         // The next tick tries again; a poll never reports errors.
       } finally {
@@ -811,10 +830,12 @@ export function useHardwareKeyFlow({
         setStillWaiting(true);
         return;
       }
+      const delay =
+        presenceSupported.current === false ? STORE_POLL_MS : PRESENCE_POLL_MS;
       timer = window.setTimeout(async () => {
         await check();
         schedule();
-      }, POLL_MS);
+      }, delay);
     };
 
     const onFocus = () => {
