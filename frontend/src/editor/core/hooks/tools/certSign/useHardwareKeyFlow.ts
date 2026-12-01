@@ -5,11 +5,13 @@ import {
   hardwareErrorCode,
   listMacKeychainCertificates,
   listPkcs11Certificates,
+  listPkcs11Tokens,
   listWindowsCertificates,
   type HardwareCertificateInfo,
   type HardwareErrorCode,
   type HardwareSigningCapabilities,
   type Pkcs11LibraryInfo,
+  type Pkcs11TokenInfo,
 } from "@editor/services/hardwareSigningService";
 import {
   forgetSigner,
@@ -56,7 +58,10 @@ export type SignerStatus =
   | "locked"
   | "expired";
 
-export type PinProblem = Extract<HardwareErrorCode, "PIN_INCORRECT">;
+export type PinProblem = Extract<
+  HardwareErrorCode,
+  "PIN_INCORRECT" | "PIN_COUNT_LOW" | "PIN_FINAL_TRY" | "PIN_LOCKED"
+>;
 
 export type OsStoreKind = "WINDOWS_STORE" | "MACOS_KEYCHAIN";
 
@@ -83,13 +88,15 @@ export interface UnlockState {
   problem: PinProblem | null;
   /** Bumped on each rejected PIN so the shake replays. */
   attempt: number;
-  error: "unknown" | null;
+  error: "absent" | "unknown" | null;
 }
 
 export interface SignerCardModel {
   target: RecentSigner;
   cert: HardwareCertificateInfo | null;
   status: SignerStatus;
+  /** PIN-pad reader: the PIN is typed on the reader, so the app shows no field. */
+  pinPad: boolean;
   /** Who the PIN field is for: the token label when known, else the card software. */
   pinDevice: string;
 }
@@ -103,7 +110,38 @@ const isOsStoreKind = (
   certType === "WINDOWS_STORE" || certType === "MACOS_KEYCHAIN";
 
 const isPinProblem = (code: HardwareErrorCode): code is PinProblem =>
-  code === "PIN_INCORRECT";
+  code === "PIN_INCORRECT" ||
+  code === "PIN_COUNT_LOW" ||
+  code === "PIN_FINAL_TRY" ||
+  code === "PIN_LOCKED";
+
+/** A token is in but shows nothing until login: its IDs are private objects, so it needs the PIN. */
+const hidesIdsUntilLogin = (tokens: Pkcs11TokenInfo[] | null | undefined) =>
+  Array.isArray(tokens) &&
+  tokens.some(
+    (t) => t.present && t.loginRequired && t.certificates.length === 0,
+  );
+
+/** Token certificates take the token's identity when the certificate does not carry one. */
+function certsOfTokens(
+  tokens: Pkcs11TokenInfo[],
+): { cert: HardwareCertificateInfo; token: Pkcs11TokenInfo }[] {
+  return tokens.flatMap((token) =>
+    token.certificates.map((cert) => ({
+      token,
+      cert: {
+        ...cert,
+        device: cert.device ?? {
+          kind: token.kind ?? "unknown",
+          label: token.label,
+          manufacturer: token.manufacturer,
+          removable: true,
+          present: token.present,
+        },
+      },
+    })),
+  );
+}
 
 /** A saved automation's choice outranks history: the card stands for what was configured. */
 function configuredSigner(params: CertSignParameters): RecentSigner | null {
@@ -181,6 +219,10 @@ export function useHardwareKeyFlow({
   const [storeError, setStoreError] = useState(false);
   const [storeLoading, setStoreLoading] = useState(false);
 
+  // Per card software path. undefined: not asked yet; null: this backend cannot list without a PIN.
+  const [tokenInfo, setTokenInfo] = useState<
+    Record<string, Pkcs11TokenInfo[] | null>
+  >({});
   const [unlocked, setUnlocked] = useState<
     Record<string, HardwareCertificateInfo[]>
   >({});
@@ -202,6 +244,9 @@ export function useHardwareKeyFlow({
   const [tokensShown, setTokensShown] = useState(false);
   const [openLockedPath, setOpenLockedPath] = useState<string | null>(null);
   const [pinFocusPending, setPinFocusPending] = useState(false);
+  const [tokenInfoLoading, setTokenInfoLoading] = useState<
+    Record<string, boolean>
+  >({});
   const [settle, setSettle] = useState(0);
   const [firstUseHint, setFirstUseHint] = useState(false);
   const [autoChosen, setAutoChosen] = useState(false);
@@ -256,6 +301,25 @@ export function useHardwareKeyFlow({
       }
     },
     [osStoreKind],
+  );
+
+  const loadTokenInfo = useCallback(
+    async (path: string, signal?: AbortSignal) => {
+      if (!path) return;
+      setTokenInfoLoading((prev) => ({ ...prev, [path]: true }));
+      try {
+        const tokens = await listPkcs11Tokens(
+          { libraryPath: path, slot: paramsRef.current.pkcs11Slot },
+          signal,
+        );
+        setTokenInfo((prev) => ({ ...prev, [path]: tokens }));
+      } catch {
+        setTokenInfo((prev) => ({ ...prev, [path]: prev[path] ?? null }));
+      } finally {
+        setTokenInfoLoading((prev) => ({ ...prev, [path]: false }));
+      }
+    },
+    [],
   );
 
   useEffect(() => {
@@ -316,6 +380,13 @@ export function useHardwareKeyFlow({
         }
         setCaps(loaded);
         if (platformStore) void loadStore(false, platformStore);
+        if (loaded.pkcs11Supported && tokensFirst) {
+          new Set(
+            [path, ...loaded.detectedLibraries.map((l) => l.path)].filter(
+              (p): p is string => Boolean(p),
+            ),
+          ).forEach((p) => void loadTokenInfo(p));
+        }
       })
       .catch(() => {
         // A failed check (the backend still starting, say) says nothing about which
@@ -332,12 +403,36 @@ export function useHardwareKeyFlow({
       ? target.pkcs11LibraryPath || activePath
       : activePath;
 
-  const tokenEntries = (path: string): ListedCertificate[] =>
-    (unlocked[path] ?? []).map((cert) => ({
-      cert,
-      key: listedKey(cert, path),
-      driverPath: path,
-    }));
+  // Memoised so a certificate keeps its identity between renders: the chosen one feeds effects.
+  const tokenCerts = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(tokenInfo).map(([path, info]) => [
+          path,
+          info ? certsOfTokens(info) : null,
+        ]),
+      ),
+    [tokenInfo],
+  );
+
+  const tokenEntries = (path: string): ListedCertificate[] => {
+    const read = unlocked[path];
+    if (read)
+      return read.map((cert) => ({
+        cert,
+        key: listedKey(cert, path),
+        driverPath: path,
+      }));
+    const listed = tokenCerts[path];
+    if (!listed) return [];
+    return listed
+      .filter(({ token }) => token.present)
+      .map(({ cert }) => ({
+        cert,
+        key: listedKey(cert, path),
+        driverPath: path,
+      }));
+  };
 
   const shownPaths = tokensShown
     ? libraries.map((l) => l.path)
@@ -358,38 +453,60 @@ export function useHardwareKeyFlow({
   const entries = toPickerEntries(merged, recent);
 
   const lockedTokens: LockedToken[] = tokensShown
-    ? libraries.flatMap((l) => {
-        const read = unlocked[l.path];
-        if (!read) {
+    ? libraries
+        .filter(
+          (l) =>
+            tokenInfo[l.path] === null ||
+            hidesIdsUntilLogin(tokenInfo[l.path]) ||
+            (tokenInfo[l.path] === undefined &&
+              // An open PIN form stays mounted while its module is read.
+              (!tokenInfoLoading[l.path] || l.path === openLockedPath)),
+        )
+        .flatMap((l) => {
+          const read = unlocked[l.path];
+          if (!read) {
+            return [
+              {
+                path: l.path,
+                name: l.name,
+                alreadyListed: false,
+                empty: false,
+              },
+            ];
+          }
+          const added = merged.filter((e) => e.driverPath === l.path).length;
+          if (added > 0) return [];
           return [
             {
               path: l.path,
               name: l.name,
-              alreadyListed: false,
-              empty: false,
+              alreadyListed: read.length > 0,
+              empty: read.length === 0,
             },
           ];
-        }
-        const added = merged.filter((e) => e.driverPath === l.path).length;
-        if (added > 0) return [];
-        return [
-          {
-            path: l.path,
-            name: l.name,
-            alreadyListed: read.length > 0,
-            empty: read.length === 0,
-          },
-        ];
-      })
+        })
     : [];
 
-  const findTarget = (): HardwareCertificateInfo | null => {
-    if (!target) return null;
-    const listed =
-      target.source === "PKCS11" ? unlocked[targetPath] : storeCerts;
-    return listed?.find((c) => isSameSigner(target, c)) ?? null;
+  const findTarget = (): {
+    cert: HardwareCertificateInfo | null;
+    token: Pkcs11TokenInfo | null;
+    via: "store" | "unlocked" | "info" | null;
+  } => {
+    if (!target) return { cert: null, token: null, via: null };
+    if (target.source !== "PKCS11") {
+      const cert = storeCerts?.find((c) => isSameSigner(target, c)) ?? null;
+      return { cert, token: null, via: cert ? "store" : null };
+    }
+    const read = unlocked[targetPath]?.find((c) => isSameSigner(target, c));
+    if (read) return { cert: read, token: null, via: "unlocked" };
+    const hit = tokenCerts[targetPath]?.find(({ cert }) =>
+      isSameSigner(target, cert),
+    );
+    return hit
+      ? { cert: hit.cert, token: hit.token, via: "info" }
+      : { cert: null, token: null, via: null };
   };
-  const found = { cert: findTarget() };
+  const found = findTarget();
 
   let status: SignerStatus = "checking";
   if (target && caps) {
@@ -410,10 +527,25 @@ export function useHardwareKeyFlow({
       else status = "ready";
     } else if (expired) {
       status = "expired";
-    } else if (found.cert) {
+    } else if (found.via === "unlocked") {
       status = "ready";
+    } else if (found.via === "info") {
+      status =
+        found.token?.present === false
+          ? "absent"
+          : found.token?.protectedAuthPath
+            ? "ready"
+            : "locked";
+    } else if (unlocked[targetPath]) {
+      status = "absent";
+    } else if (tokenInfoLoading[targetPath]) {
+      status = "checking";
+    } else if (hidesIdsUntilLogin(tokenInfo[targetPath])) {
+      status = "locked";
+    } else if (Array.isArray(tokenInfo[targetPath])) {
+      status = "absent";
     } else {
-      status = unlocked[targetPath] ? "absent" : "locked";
+      status = unlock.error === "absent" ? "absent" : "locked";
     }
   }
 
@@ -422,7 +554,9 @@ export function useHardwareKeyFlow({
         target,
         cert: found.cert,
         status,
+        pinPad: Boolean(found.token?.protectedAuthPath),
         pinDevice:
+          found.token?.label ??
           target.device?.label ??
           (target.source === "PKCS11" ? driverName(targetPath) : ""),
       }
@@ -499,9 +633,9 @@ export function useHardwareKeyFlow({
   }, [status]);
 
   const doUnlock = useCallback(
-    async (path: string) => {
+    async (path: string, pinPad = false) => {
       const pin = paramsRef.current.password;
-      if (!path || !pin) return;
+      if (!path || (!pin && !pinPad)) return;
       if (paramsRef.current.pkcs11LibraryPath !== path) {
         onParameterChange("pkcs11LibraryPath", path);
       }
@@ -510,7 +644,7 @@ export function useHardwareKeyFlow({
         const certs = await listPkcs11Certificates({
           libraryPath: path,
           slot: paramsRef.current.pkcs11Slot,
-          pin,
+          pin: pinPad ? undefined : pin,
         });
         setUnlocked((prev) => ({ ...prev, [path]: certs }));
         setUnlock((prev) => ({ ...prev, submitting: false, problem: null }));
@@ -534,7 +668,7 @@ export function useHardwareKeyFlow({
             ...prev,
             submitting: false,
             problem: null,
-            error: "unknown",
+            error: code === "TOKEN_ABSENT" ? "absent" : "unknown",
           }));
         }
         return null;
@@ -615,22 +749,45 @@ export function useHardwareKeyFlow({
     }
   };
 
-  // Only the OS store is re-read: a card's IDs need its PIN, which a poll never sends.
-  const relist = useCallback(() => loadStore(true), [loadStore]);
+  const relist = useCallback(
+    async (signal: AbortSignal) => {
+      await loadStore(true);
+      const paths = tokensShown
+        ? libraries.map((l) => l.path)
+        : target?.source === "PKCS11"
+          ? [targetPath]
+          : [];
+      for (const path of paths) {
+        // Only re-read what can be read without a PIN.
+        if (Array.isArray(tokenInfo[path])) await loadTokenInfo(path, signal);
+      }
+    },
+    [
+      loadStore,
+      loadTokenInfo,
+      tokensShown,
+      libraries,
+      target,
+      targetPath,
+      tokenInfo,
+    ],
+  );
   const relistRef = useRef(relist);
   relistRef.current = relist;
 
+  const canPollTokens = shownPaths.some((p) => Array.isArray(tokenInfo[p]));
   const pollWanted =
     !disabled &&
     (phase === "waiting" ||
       (phase === "picker" && usableEntries.length === 0) ||
       (phase === "card" && status === "absent")) &&
-    Boolean(osStoreKind);
+    (Boolean(osStoreKind) || canPollTokens);
 
   useEffect(() => {
     if (!pollWanted) return;
     setStillWaiting(false);
     const started = Date.now();
+    const controller = new AbortController();
     let busy = false;
     let stopped = false;
     let timer: number | undefined;
@@ -639,7 +796,7 @@ export function useHardwareKeyFlow({
       if (busy || document.hidden) return;
       busy = true;
       try {
-        await relistRef.current();
+        await relistRef.current(controller.signal);
       } catch {
         // The next tick tries again; a poll never reports errors.
       } finally {
@@ -667,6 +824,7 @@ export function useHardwareKeyFlow({
     schedule();
     return () => {
       stopped = true;
+      controller.abort();
       window.clearTimeout(timer);
       window.removeEventListener("focus", onFocus);
     };
@@ -701,11 +859,14 @@ export function useHardwareKeyFlow({
     retryCapabilities: () => setCapsAttempt((n) => n + 1),
     refresh: () => {
       void loadStore(false);
+      for (const path of shownPaths) {
+        if (Array.isArray(tokenInfo[path])) void loadTokenInfo(path);
+      }
       setPollEpoch((n) => n + 1);
     },
     retryWaiting: () => {
       setUnlock((prev) => ({ ...prev, error: null }));
-      void relist();
+      void relist(new AbortController().signal);
       setPollEpoch((n) => n + 1);
     },
     choose: (entry: PickerEntry) => choose(entry),
@@ -717,6 +878,9 @@ export function useHardwareKeyFlow({
         setOpenLockedPath(activePath);
         setPinFocusPending(true);
       }
+      libraries.forEach((l) => {
+        if (tokenInfo[l.path] === undefined) void loadTokenInfo(l.path);
+      });
     },
     openLockedToken: (path: string) => {
       setOpenLockedPath(path);
@@ -726,19 +890,31 @@ export function useHardwareKeyFlow({
     },
     unlockToken: (path: string) => void unlockFromPicker(path),
     unlockCard: () => {
-      if (target?.source === "PKCS11") void doUnlock(targetPath);
+      if (target?.source === "PKCS11") void doUnlock(targetPath, card?.pinPad);
     },
     setPin: (pin: string) => {
-      setUnlock((prev) => ({ ...prev, problem: null, error: null }));
+      setUnlock((prev) =>
+        prev.problem === "PIN_LOCKED"
+          ? prev
+          : { ...prev, problem: null, error: null },
+      );
       onParameterChange("password", pin);
     },
-    setDriver: (path: string) => {
+    /** `typed`: still being typed by hand, so the module is read only on commitDriver. */
+    setDriver: (path: string, typed = false) => {
       onParameterChange("pkcs11LibraryPath", path);
       setOpenLockedPath(path || null);
+      if (!typed && path && tokenInfo[path] === undefined) {
+        void loadTokenInfo(path);
+      }
+    },
+    commitDriver: (path: string) => {
+      if (path && tokenInfo[path] === undefined) void loadTokenInfo(path);
     },
     setSlot: (slot: number | undefined) => {
       onParameterChange("pkcs11Slot", slot);
       setUnlocked({});
+      setTokenInfo({});
     },
     forget: (entry: PickerEntry) => {
       forgetSigner(entry.cert);

@@ -21,7 +21,9 @@ interface TokenAdvancedProps {
   slot?: number;
   /** Opened from "Locate it": start on a path field with focus. */
   locate: boolean;
-  onLibraryChange: (path: string) => void;
+  /** `typed` is true while the path is still being typed. */
+  onLibraryChange: (path: string, typed: boolean) => void;
+  onLibraryCommit: (path: string) => void;
   onSlotChange: (slot: number | undefined) => void;
   disabled: boolean;
 }
@@ -34,6 +36,7 @@ const TokenAdvanced = ({
   slot,
   locate,
   onLibraryChange,
+  onLibraryCommit,
   onSlotChange,
   disabled,
 }: TokenAdvancedProps) => {
@@ -62,10 +65,10 @@ const TokenAdvanced = ({
           onChange={(value) => {
             if (value === CUSTOM_LIBRARY_VALUE) {
               setCustom(true);
-              onLibraryChange("");
+              onLibraryChange("", true);
             } else if (value) {
               setCustom(false);
-              onLibraryChange(value);
+              onLibraryChange(value, false);
             }
           }}
           allowDeselect={false}
@@ -83,7 +86,8 @@ const TokenAdvanced = ({
           )}
           value={libraryPath}
           autoFocus={locate}
-          onChange={(e) => onLibraryChange(e.currentTarget.value)}
+          onChange={(e) => onLibraryChange(e.currentTarget.value, true)}
+          onBlur={(e) => onLibraryCommit(e.currentTarget.value.trim())}
           disabled={disabled}
           data-testid="signer-driver-path"
         />

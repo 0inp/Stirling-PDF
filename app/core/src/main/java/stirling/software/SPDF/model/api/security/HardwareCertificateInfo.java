@@ -9,7 +9,7 @@ package stirling.software.SPDF.model.api.security;
  * sha256} is the certificate's SHA-256 fingerprint in lowercase hex, which a sign request can pass
  * back as {@code expectedCertificateSha256}. {@code displaySubject} is the subject as a visible
  * signature's certificate details line writes it. {@code device} names what holds the key, null
- * where the source cannot read it (the server certificate, a PKCS#11 token).
+ * where the source cannot read it (the server certificate).
  */
 public record HardwareCertificateInfo(
         String alias,

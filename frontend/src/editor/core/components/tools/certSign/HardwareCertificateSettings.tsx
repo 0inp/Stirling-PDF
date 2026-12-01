@@ -53,6 +53,21 @@ const HardwareCertificateSettings = ({
           "certSign.signer.wrongPin",
           "Wrong PIN. Too many tries lock the key.",
         );
+      case "PIN_COUNT_LOW":
+        return t(
+          "certSign.signer.pinCountLow",
+          "Wrong PIN. Few tries left before the key locks.",
+        );
+      case "PIN_FINAL_TRY":
+        return t(
+          "certSign.signer.pinFinalTry",
+          "Wrong PIN. One more locks the key.",
+        );
+      case "PIN_LOCKED":
+        return t(
+          "certSign.signer.pinLocked",
+          "This key is locked. Unlock it with its admin tool, then try again.",
+        );
       default:
         return undefined;
     }
@@ -259,6 +274,12 @@ const HardwareCertificateSettings = ({
         flow.activePath,
         flow.unlockCard,
       );
+    } else if (card.status === "ready" && card.pinPad) {
+      footer = (
+        <p className="signer-note">
+          {t("certSign.signer.pinPad", "Enter the PIN on your card reader")}
+        </p>
+      );
     } else if (card.status === "ready" && flow.firstUseHint) {
       footer = (
         <p className="signer-note" data-testid="signer-first-use">
@@ -350,6 +371,7 @@ const HardwareCertificateSettings = ({
           slot={parameters.pkcs11Slot}
           locate={locate}
           onLibraryChange={flow.setDriver}
+          onLibraryCommit={flow.commitDriver}
           onSlotChange={flow.setSlot}
           disabled={disabled}
         />

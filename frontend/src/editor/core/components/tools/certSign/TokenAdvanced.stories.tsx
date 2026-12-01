@@ -19,6 +19,7 @@ const meta = {
     libraryPath: OPENSC.path,
     locate: false,
     onLibraryChange: fn(),
+    onLibraryCommit: fn(),
     onSlotChange: fn(),
     disabled: false,
   },
