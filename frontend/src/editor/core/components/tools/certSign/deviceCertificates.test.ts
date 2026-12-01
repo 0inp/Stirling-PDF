@@ -147,6 +147,29 @@ describe("keyIcon and keyLocation", () => {
   });
 });
 
+describe("an unclassified device", () => {
+  const unknown = cert({
+    onToken: true,
+    device: { kind: "unknown", label: "", removable: null },
+  });
+
+  it("keeps the onToken fallback", () => {
+    expect(isRemovable(unknown)).toBe(true);
+    expect(keyIcon(unknown)).toBe("key-round");
+    expect(keyLocation(unknown)).toEqual({ kind: "tokenOrCard" });
+  });
+
+  it("still shows a label it reported", () => {
+    expect(
+      keyLocation(
+        cert({
+          device: { kind: "unknown", label: "Reader X", removable: null },
+        }),
+      ),
+    ).toEqual({ kind: "labelled", label: "Reader X" });
+  });
+});
+
 describe("mergeSources", () => {
   it("keeps the OS-store copy of a certificate a token also lists", () => {
     const store = [entry(cert({ sha256: "aa" }))];
