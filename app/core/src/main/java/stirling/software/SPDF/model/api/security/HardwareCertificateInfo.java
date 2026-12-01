@@ -8,8 +8,10 @@ package stirling.software.SPDF.model.api.security;
  * software tokens, and a Windows store key whose provider does not report where it is held. {@code
  * sha256} is the certificate's SHA-256 fingerprint in lowercase hex, which a sign request can pass
  * back as {@code expectedCertificateSha256}. {@code displaySubject} is the subject as a visible
- * signature's certificate details line writes it. {@code device} names what holds the key, null
- * where the source cannot read it (the server certificate, a PKCS#11 token).
+ * signature's certificate details line writes it. {@code loginOnly} marks a login (authentication)
+ * certificate, so the picker can tell it from the signing one on the same card. {@code device}
+ * names what holds the key, null where the source cannot read it (the server certificate, a PKCS#11
+ * token).
  */
 public record HardwareCertificateInfo(
         String alias,
@@ -27,6 +29,7 @@ public record HardwareCertificateInfo(
         boolean notYetValid,
         Boolean onToken,
         String sha256,
+        boolean loginOnly,
         HardwareKeyDevice device) {
 
     public HardwareCertificateInfo withDevice(HardwareKeyDevice newDevice) {
@@ -46,6 +49,7 @@ public record HardwareCertificateInfo(
                 notYetValid,
                 onToken,
                 sha256,
+                loginOnly,
                 newDevice);
     }
 }
