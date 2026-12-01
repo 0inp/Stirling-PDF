@@ -433,10 +433,11 @@ export function useHardwareKeyFlow({
         const tokens = await listPkcs11Tokens({ libraryPath: path }, signal);
         if (superseded()) return false;
         // A failed re-read keeps the last good listing; null only marks a module never listed.
-        setTokenInfo((prev) => ({
-          ...prev,
-          [path]: tokens ?? (Array.isArray(prev[path]) ? prev[path] : null),
-        }));
+        const previous = tokenInfoRef.current[path];
+        const listing = tokens ?? (Array.isArray(previous) ? previous : null);
+        // Updated now, not on the next render: a PIN reply landing first must see this card.
+        tokenInfoRef.current = { ...tokenInfoRef.current, [path]: listing };
+        setTokenInfo((prev) => ({ ...prev, [path]: listing }));
         if (tokens) {
           forgetChangedTokens(path, tokens);
           // A fresh read that finds the failed slot's token present ends the absence it reported.
@@ -885,6 +886,13 @@ export function useHardwareKeyFlow({
       const tokenChanged = () =>
         tokenInfoRef.current[path] !== listingAtStart &&
         (tokenAtStart === null || listedToken(path, slot) !== tokenAtStart);
+      // A reply dropped while its read is still the current one must still end "submitting".
+      const dropReply = () => {
+        if (request === unlockRequest.current) {
+          setUnlock((prev) => ({ ...prev, submitting: false }));
+        }
+        return null;
+      };
       const stale = () =>
         request !== unlockRequest.current ||
         paramsRef.current.pkcs11Slot !== slot ||
@@ -903,7 +911,7 @@ export function useHardwareKeyFlow({
           slot,
           pin: pinPad ? undefined : pin,
         });
-        if (stale()) return null;
+        if (stale()) return dropReply();
         setUnlocked((prev) => ({
           ...prev,
           [unlockKey(path, slot)]: {
@@ -922,7 +930,7 @@ export function useHardwareKeyFlow({
         return certs;
       } catch (error) {
         const code = await hardwareErrorCode(error);
-        if (stale()) return null;
+        if (stale()) return dropReply();
         if (isPinProblem(code)) {
           onParameterChange("password", "");
           setUnlock((prev) => ({

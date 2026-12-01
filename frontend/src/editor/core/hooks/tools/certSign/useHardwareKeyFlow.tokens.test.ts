@@ -132,5 +132,38 @@ describe("IDs read after a PIN", () => {
       reply(tokenCerts("next", [NITRO_B]));
     });
     expect(listed(result.current)).not.toContain(NITRO_B.alias);
+    expect(result.current.unlock.submitting).toBe(false);
+  });
+
+  it("are rejected when the new listing and the PIN reply land before a render", async () => {
+    tokens = [card(1, "A")];
+    const { result } = renderHook(useFlow);
+    await waitFor(() =>
+      expect(result.current.lockedTokens.length).toBeGreaterThan(0),
+    );
+    let reply!: (certs: HardwareCertificateInfo[]) => void;
+    vi.mocked(listPkcs11Certificates).mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    );
+    let relisted!: (tokens: Pkcs11TokenInfo[]) => void;
+    vi.mocked(listPkcs11Tokens).mockReturnValueOnce(
+      new Promise((resolve) => {
+        relisted = resolve;
+      }),
+    );
+    act(() => result.current.setPin("123456"));
+    act(() => result.current.unlockToken(result.current.lockedTokens[0].key));
+    act(() => result.current.refresh());
+
+    // Both settle in one tick: the listing's microtasks run before the reply's, with no render between.
+    await act(async () => {
+      relisted([card(1, "B")]);
+      await Promise.resolve();
+      reply(tokenCerts("next", [NITRO_B]));
+    });
+    expect(listed(result.current)).not.toContain(NITRO_B.alias);
+    expect(result.current.unlock.submitting).toBe(false);
   });
 });
