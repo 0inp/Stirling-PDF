@@ -331,16 +331,27 @@ export function useHardwareKeyFlow({
     async (path: string, signal?: AbortSignal, quiet = false) => {
       if (!path) return;
       if (!quiet) setTokenInfoLoading((prev) => ({ ...prev, [path]: true }));
+      const slot = paramsRef.current.pkcs11Slot;
       try {
         const tokens = await listPkcs11Tokens(
-          { libraryPath: path, slot: paramsRef.current.pkcs11Slot },
+          { libraryPath: path, slot },
           signal,
         );
+        // A listing for a slot since changed would bring back IDs the new slot does not hold.
+        if (paramsRef.current.pkcs11Slot !== slot) return;
         // A failed re-read keeps the last good listing; null only marks a module never listed.
         setTokenInfo((prev) => ({
           ...prev,
           [path]: tokens ?? (Array.isArray(prev[path]) ? prev[path] : null),
         }));
+        // A fresh read that finds the token present ends an absence a failed login reported.
+        if (tokens?.some((t) => t.present)) {
+          setUnlock((prev) =>
+            prev.error === "absent" && prev.path === path
+              ? { ...prev, error: null }
+              : prev,
+          );
+        }
       } catch {
         setTokenInfo((prev) => ({ ...prev, [path]: prev[path] ?? null }));
       } finally {
@@ -586,6 +597,8 @@ export function useHardwareKeyFlow({
       else status = "ready";
     } else if (expired) {
       status = "expired";
+    } else if (unlock.error === "absent" && unlock.path === targetPath) {
+      status = "absent";
     } else if (found.via === "unlocked") {
       status = pinFits || noPinNeeded ? "ready" : "locked";
     } else if (found.via === "info") {
@@ -751,11 +764,14 @@ export function useHardwareKeyFlow({
             problem: null,
             error: code === "TOKEN_ABSENT" ? "absent" : "unknown",
           }));
+          // The cached listing still says present: re-read it so the wait for the key starts.
+          if (code === "TOKEN_ABSENT")
+            void loadTokenInfo(path, undefined, true);
         }
         return null;
       }
     },
-    [caps, onParameterChange],
+    [caps, onParameterChange, loadTokenInfo],
   );
 
   const choose = (entry: PickerEntry, how: "user" | "auto" = "user") => {
