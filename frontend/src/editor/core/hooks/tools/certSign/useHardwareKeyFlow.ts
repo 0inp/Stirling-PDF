@@ -71,6 +71,8 @@ export interface PickerEntry extends ListedCertificate {
   listedLast: boolean;
   system: boolean;
   remembered: boolean;
+  /** Known but its card or key is out: still choosable, never chosen for the user, never ends a wait. */
+  absent: boolean;
 }
 
 /** A card software module whose token is unread: today's backend needs the PIN before listing. */
@@ -188,6 +190,7 @@ export function toPickerEntries(
         system,
         listedLast: !usable || system,
         remembered: recent.some((s) => isSameSigner(s, entry.cert)),
+        absent: entry.cert.device?.present === false,
       };
     })
     .sort(
@@ -610,7 +613,7 @@ export function useHardwareKeyFlow({
       }
     : null;
 
-  const usableEntries = entries.filter((e) => !e.listedLast);
+  const usableEntries = entries.filter((e) => !e.listedLast && !e.absent);
   const capsReady = caps !== null;
   const storeReady = !osStoreKind || storeCerts !== null || storeError;
   const noDriver = pkcs11Supported && libraries.length === 0;
@@ -696,7 +699,8 @@ export function useHardwareKeyFlow({
       const slot = paramsRef.current.pkcs11Slot;
       const stale = () =>
         request !== unlockRequest.current ||
-        paramsRef.current.pkcs11Slot !== slot;
+        paramsRef.current.pkcs11Slot !== slot ||
+        paramsRef.current.pkcs11LibraryPath !== path;
       setUnlock((prev) => ({ ...prev, path, submitting: true, error: null }));
       try {
         const certs = await listPkcs11Certificates({
@@ -803,6 +807,12 @@ export function useHardwareKeyFlow({
   const latest = useRef({ target, storeEntries });
   latest.current = { target, storeEntries };
 
+  /** Drops the reply of any PIN read in flight: the form, card software or slot it was for changed. */
+  const cancelPendingUnlock = () => {
+    unlockRequest.current += 1;
+    setUnlock((prev) => ({ ...prev, submitting: false }));
+  };
+
   const unlockFromPicker = async (path: string) => {
     const before = new Set(merged.map((e) => e.key));
     const certs = await doUnlock(path);
@@ -826,6 +836,7 @@ export function useHardwareKeyFlow({
           listedLast: false,
           system: false,
           remembered: false,
+          absent: false,
         },
         "auto",
       );
@@ -959,6 +970,8 @@ export function useHardwareKeyFlow({
     closePicker: () => setPickerOpen(false),
     showTokens: () => {
       setTokensShown(true);
+      // A remembered ID's card would cover the card software while its store cannot be read.
+      if (storeError) setPickerOpen(true);
       if (activePath) {
         setOpenLockedPath(activePath);
         setPinFocusPending(true);
@@ -968,6 +981,7 @@ export function useHardwareKeyFlow({
       });
     },
     openLockedToken: (path: string) => {
+      cancelPendingUnlock();
       setOpenLockedPath(path);
       setUnlock((prev) => ({ ...prev, problem: null, error: null }));
       if (paramsRef.current.password) onParameterChange("password", "");
@@ -988,6 +1002,7 @@ export function useHardwareKeyFlow({
     },
     /** `typed`: still being typed by hand, so the module is read only on commitDriver. */
     setDriver: (path: string, typed = false) => {
+      cancelPendingUnlock();
       onParameterChange("pkcs11LibraryPath", path);
       setOpenLockedPath(path || null);
       if (pinForRef.current?.path !== path) {
@@ -1006,8 +1021,7 @@ export function useHardwareKeyFlow({
     },
     setSlot: (slot: number | undefined) => {
       onParameterChange("pkcs11Slot", slot);
-      unlockRequest.current += 1;
-      setUnlock((prev) => ({ ...prev, submitting: false }));
+      cancelPendingUnlock();
       setUnlocked({});
       setTokenInfo({});
       setPinFor(null);
