@@ -129,20 +129,29 @@ final class JdkPkcs11Module implements Pkcs11Module {
         Array.set(template, 1, b.attributeLong.newInstance(CKA_CLASS, CKO_CERTIFICATE));
         Array.set(template, 2, b.attributeLong.newInstance(CKA_CERTIFICATE_TYPE, CKC_X_509));
         call(b.findObjectsInit, pkcs11, session, template);
-        List<Long> handles = new ArrayList<>();
         try {
-            while (true) {
-                long[] batch = (long[]) call(b.findObjects, pkcs11, session, (long) FIND_BATCH);
-                for (long handle : batch) {
-                    handles.add(handle);
-                }
-                if (batch.length < FIND_BATCH) {
-                    return handles;
-                }
-            }
+            return drain(() -> (long[]) call(b.findObjects, pkcs11, session, (long) FIND_BATCH));
         } finally {
             call(b.findObjectsFinal, pkcs11, session);
         }
+    }
+
+    @FunctionalInterface
+    interface FindBatch {
+        long[] next() throws Exception;
+    }
+
+    // Only an empty batch ends a search (PKCS#11 v3.1, C_FindObjects): a module may return fewer
+    // handles than asked for while more remain, as P11KeyStore also assumes.
+    static List<Long> drain(FindBatch findObjects) throws Exception {
+        List<Long> handles = new ArrayList<>();
+        long[] batch;
+        while ((batch = findObjects.next()).length > 0) {
+            for (long handle : batch) {
+                handles.add(handle);
+            }
+        }
+        return handles;
     }
 
     private byte[] bytes(Bindings b, long session, long handle, long type) throws Exception {

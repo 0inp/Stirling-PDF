@@ -12,6 +12,10 @@ import javax.security.auth.x500.X500Principal;
  * this must stay in sync with {@code P11KeyStore.mapLabels} and {@code mapPrivateKeys}: the label,
  * else the {@code CKA_ID} (as text when every byte is a PrintableString character, else {@code 0x}
  * and lower-case hex), and {@code label/issuer/serial} when certificates share a label.
+ *
+ * <p>Only certificates readable before login are counted, so a label shared with a private
+ * certificate still differs after login; signing then finds the entry by the fingerprint the
+ * request carries.
  */
 final class Pkcs11Aliases {
 
