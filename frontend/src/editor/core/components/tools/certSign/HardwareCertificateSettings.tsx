@@ -193,12 +193,12 @@ const HardwareCertificateSettings = ({
     <SignerPicker
       entries={flow.entries}
       lockedTokens={flow.lockedTokens}
-      openLockedPath={flow.openLockedPath}
+      openLockedKey={flow.openLockedPath}
       onOpenLocked={flow.openLockedToken}
       renderUnlock={(token) =>
         token.pinPad
-          ? readerUnlock(token.path, () => flow.unlockToken(token.path))
-          : pinForm(yourKey, token.path, () => flow.unlockToken(token.path))
+          ? readerUnlock(token.path, () => flow.unlockToken(token.key))
+          : pinForm(yourKey, token.path, () => flow.unlockToken(token.key))
       }
       onChoose={flow.choose}
       onForget={flow.forget}

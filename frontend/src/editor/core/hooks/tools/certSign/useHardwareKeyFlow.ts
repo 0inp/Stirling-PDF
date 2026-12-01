@@ -78,7 +78,11 @@ export interface PickerEntry extends ListedCertificate {
 
 /** A card software module whose token is unread: today's backend needs the PIN before listing. */
 export interface LockedToken {
+  /** The row's identity: the module path, or path and slot when one module shows several tokens. */
+  key: string;
   path: string;
+  /** The token's slot ID when the listing named it; unset leaves the choice to the backend. */
+  slot?: number;
   name: string;
   /** Unlock found nothing the list did not already show. */
   alreadyListed: boolean;
@@ -253,6 +257,7 @@ export function useHardwareKeyFlow({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [tokensShown, setTokensShown] = useState(false);
+  // The open locked row's key: its module path, which is the key unless a module shows several tokens.
   const [openLockedPath, setOpenLockedPath] = useState<string | null>(null);
   const [pinFocusPending, setPinFocusPending] = useState(false);
   const [tokenInfoLoading, setTokenInfoLoading] = useState<
@@ -327,14 +332,20 @@ export function useHardwareKeyFlow({
     [osStoreKind],
   );
 
+  const tokenReads = useRef<Record<string, number>>({});
   const loadTokenInfo = useCallback(
     /** `quiet`: a poll's re-read, which must not turn the card to "checking" and so end the poll. */
     async (path: string, signal?: AbortSignal, quiet = false) => {
       if (!path) return;
       if (!quiet) setTokenInfoLoading((prev) => ({ ...prev, [path]: true }));
+      // Only the newest read of a module may write: an older one finishing late is stale.
+      const read = (tokenReads.current[path] ?? 0) + 1;
+      tokenReads.current[path] = read;
+      const superseded = () => tokenReads.current[path] !== read;
       try {
         // Every slot, never the signing slot: choosing one ID must not hide the others.
         const tokens = await listPkcs11Tokens({ libraryPath: path }, signal);
+        if (superseded()) return;
         // A failed re-read keeps the last good listing; null only marks a module never listed.
         setTokenInfo((prev) => ({
           ...prev,
@@ -357,6 +368,7 @@ export function useHardwareKeyFlow({
           );
         }
       } catch {
+        if (superseded()) return;
         setTokenInfo((prev) => ({ ...prev, [path]: prev[path] ?? null }));
       } finally {
         if (!quiet) {
@@ -508,20 +520,36 @@ export function useHardwareKeyFlow({
               // An open PIN form stays mounted while its module is read.
               (!tokenInfoLoading[l.path] || l.path === openLockedPath)),
         )
-        .flatMap((l) => {
+        .flatMap((l): LockedToken[] => {
           const read = unlocked[l.path];
           const info = tokenInfo[l.path];
-          const pinPad =
-            Array.isArray(info) &&
-            info.some((t) => t.present && t.protectedAuthPath);
+          const hidden = Array.isArray(info)
+            ? info.filter(
+                (t) => t.present && t.loginRequired && !t.certificates.length,
+              )
+            : [];
           if (!read) {
+            // Several tokens behind one module each get a row, so the PIN goes to the right one.
+            if (hidden.length > 1) {
+              return hidden.map((t) => ({
+                key: `${l.path}#${t.slot}`,
+                path: l.path,
+                slot: t.slot,
+                name: t.label || l.name,
+                alreadyListed: false,
+                empty: false,
+                pinPad: Boolean(t.protectedAuthPath),
+              }));
+            }
             return [
               {
+                key: l.path,
                 path: l.path,
+                slot: hidden[0]?.slot,
                 name: l.name,
                 alreadyListed: false,
                 empty: false,
-                pinPad,
+                pinPad: Boolean(hidden[0]?.protectedAuthPath),
               },
             ];
           }
@@ -529,11 +557,12 @@ export function useHardwareKeyFlow({
           if (added > 0) return [];
           return [
             {
+              key: l.path,
               path: l.path,
               name: l.name,
               alreadyListed: read.length > 0,
               empty: read.length === 0,
-              pinPad,
+              pinPad: false,
             },
           ];
         })
@@ -728,14 +757,18 @@ export function useHardwareKeyFlow({
   }, [status]);
 
   const doUnlock = useCallback(
-    async (path: string, pinPad = false) => {
+    /** `slotId`: the token a picker row stands for; the selected slot when unset. */
+    async (path: string, pinPad = false, slotId?: number) => {
       const pin = paramsRef.current.password;
       if (!path || (!pin && !pinPad)) return;
       if (paramsRef.current.pkcs11LibraryPath !== path) {
         onParameterChange("pkcs11LibraryPath", path);
       }
+      if (slotId !== undefined && slotId !== paramsRef.current.pkcs11Slot) {
+        onParameterChange("pkcs11Slot", slotId);
+      }
       const request = ++unlockRequest.current;
-      const slot = paramsRef.current.pkcs11Slot;
+      const slot = slotId ?? paramsRef.current.pkcs11Slot;
       const stale = () =>
         request !== unlockRequest.current ||
         paramsRef.current.pkcs11Slot !== slot ||
@@ -855,9 +888,10 @@ export function useHardwareKeyFlow({
     setUnlock((prev) => ({ ...prev, submitting: false }));
   };
 
-  const unlockFromPicker = async (path: string, pinPad: boolean) => {
+  const unlockFromPicker = async (row: LockedToken) => {
+    const { path } = row;
     const before = new Set(merged.map((e) => e.key));
-    const certs = await doUnlock(path, pinPad);
+    const certs = await doUnlock(path, row.pinPad, row.slot);
     if (!certs || latest.current.target) return;
     const fresh = mergeSources(
       latest.current.storeEntries,
@@ -1003,7 +1037,10 @@ export function useHardwareKeyFlow({
       setPollEpoch((n) => n + 1);
     },
     retryWaiting: () => {
-      setUnlock((prev) => ({ ...prev, error: null }));
+      // An absence a failed login reported stands until a fresh read finds the token.
+      setUnlock((prev) =>
+        prev.error === "absent" ? prev : { ...prev, error: null },
+      );
       void relist(new AbortController().signal);
       setPollEpoch((n) => n + 1);
     },
@@ -1022,18 +1059,18 @@ export function useHardwareKeyFlow({
         if (tokenInfo[l.path] === undefined) void loadTokenInfo(l.path);
       });
     },
-    openLockedToken: (path: string) => {
+    openLockedToken: (key: string) => {
       cancelPendingUnlock();
-      setOpenLockedPath(path);
+      setOpenLockedPath(key);
       setUnlock((prev) => ({ ...prev, problem: null, error: null }));
       if (paramsRef.current.password) onParameterChange("password", "");
       setPinFocusPending(true);
     },
-    unlockToken: (path: string) =>
-      void unlockFromPicker(
-        path,
-        lockedTokens.find((t) => t.path === path)?.pinPad ?? false,
-      ),
+    /** `key`: a locked row's key, which names its module and, when it has several tokens, the slot. */
+    unlockToken: (key: string) => {
+      const row = lockedTokens.find((t) => t.key === key);
+      if (row) void unlockFromPicker(row);
+    },
     unlockCard: () => {
       if (target?.source === "PKCS11") void doUnlock(targetPath, card?.pinPad);
     },

@@ -160,7 +160,11 @@ interface DeviceScene {
   keychain?: Reply;
   /** PIN-less token listing per card software path; the "next" backend only. */
   tokens?: (libraryPath: string) => Pkcs11TokenInfo[];
-  pkcs11?: (pin: string | null, libraryPath: string) => Reply;
+  pkcs11?: (
+    pin: string | null,
+    libraryPath: string,
+    slot: number | null,
+  ) => Reply;
 }
 
 async function answer(reply: Reply) {
@@ -203,12 +207,13 @@ function deviceHandlers(scene: DeviceScene): RequestHandler[] {
       );
     }),
     http.post(`${HARDWARE}/pkcs11-certificates`, async ({ request }) => {
-      const { pin, libraryPath } = (await request.json()) as {
+      const { pin, libraryPath, slot } = (await request.json()) as {
         pin: string | null;
         libraryPath: string;
+        slot: number | null;
       };
       return answer(
-        scene.pkcs11?.(pin, libraryPath) ??
+        scene.pkcs11?.(pin, libraryPath, slot) ??
           pinReply(pin, tokenCerts(backend), backend === "next"),
       );
     }),
@@ -813,6 +818,37 @@ export const PinPadReaderInPicker: Story = {
       STAGE_TIMEOUT,
     );
     await expect(step.queryByTestId("signer-pin")).toBeNull();
+    await userEvent.click(step.getByRole("button", { name: "Unlock" }));
+    await idIssuedBy(step, GOV_ID.issuer);
+  },
+};
+
+/** One module, two tokens with private IDs: each gets a row, and unlocking one logs into its slot. */
+export const TwoTokensOneModule: Story = {
+  parameters: withDevice({
+    tokens: (libraryPath) =>
+      libraryPath === OPENSC.path
+        ? [
+            tokenOf("Gov ID card", [], { slot: 3, protectedAuthPath: true }),
+            tokenOf("Nitrokey HSM 2", [], { slot: 7 }),
+          ]
+        : [],
+    pkcs11: (pin, _libraryPath, slot) =>
+      slot === 3 && pin === null
+        ? { json: tokenCerts("next", [GOV_ID]) }
+        : { status: 400, json: { detail: "Wrong slot or PIN" } },
+  }),
+  play: async (context) => {
+    const step = await showCardSoftware(context);
+    await userEvent.click(
+      await step.findByRole("button", { name: /Gov ID card/ }, STAGE_TIMEOUT),
+    );
+    await step.findByText(
+      "Enter the PIN on your card reader",
+      undefined,
+      STAGE_TIMEOUT,
+    );
+    await step.findByRole("button", { name: /Nitrokey HSM 2/ });
     await userEvent.click(step.getByRole("button", { name: "Unlock" }));
     await idIssuedBy(step, GOV_ID.issuer);
   },
