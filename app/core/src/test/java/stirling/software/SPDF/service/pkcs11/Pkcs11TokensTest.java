@@ -3,6 +3,8 @@ package stirling.software.SPDF.service.pkcs11;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.security.cert.X509Certificate;
@@ -141,6 +143,29 @@ class Pkcs11TokensTest {
     void slotStateIsEmptyForAModuleWithoutSlots() throws Exception {
         assertTrue(
                 new Pkcs11Tokens(path -> new FakePkcs11Module()).slotState(PATH, null).isEmpty());
+    }
+
+    @Test
+    void aFailedCertificateReadFailsTheListingRatherThanListingNone() {
+        Exception deviceError = new Exception("CKR_DEVICE_ERROR");
+        FakePkcs11Module module =
+                new FakePkcs11Module() {
+                    @Override
+                    public List<CertificateObject> publicCertificates(long slot) throws Exception {
+                        throw deviceError;
+                    }
+                }.slot(
+                        0,
+                        new SlotInfo("Reader A 00 00", "Acme", READER | 0x1),
+                        FakePkcs11Module.token("Card", "S1", INITIALIZED),
+                        List.of());
+        assertSame(
+                deviceError,
+                assertThrows(
+                        Exception.class,
+                        () ->
+                                new Pkcs11Tokens(path -> module)
+                                        .slots(PATH, null, Pkcs11TokensTest::canSign)));
     }
 
     private static boolean canSign(X509Certificate cert) {

@@ -24,7 +24,7 @@ final class JdkPkcs11Module implements Pkcs11Module {
 
     private static final String WRAPPER = "sun.security.pkcs11.wrapper.";
 
-    // OASIS PKCS#11 v3.1: CKF_OS_LOCKING_OK, CKF_SERIAL_SESSION, attribute and class values.
+    // OASIS PKCS#11 v3.1: flags, attribute types, object classes and return values.
     private static final long CKF_OS_LOCKING_OK = 0x2L;
     private static final long CKF_SERIAL_SESSION = 0x4L;
     private static final long CKA_CLASS = 0x0L;
@@ -35,6 +35,8 @@ final class JdkPkcs11Module implements Pkcs11Module {
     private static final long CKA_ID = 0x102L;
     private static final long CKO_CERTIFICATE = 0x1L;
     private static final long CKC_X_509 = 0x0L;
+    private static final long CKR_ATTRIBUTE_SENSITIVE = 0x11L;
+    private static final long CKR_ATTRIBUTE_TYPE_INVALID = 0x12L;
     private static final int FIND_BATCH = 32;
 
     private static volatile Bindings bindings;
@@ -168,18 +170,44 @@ final class JdkPkcs11Module implements Pkcs11Module {
         return chars == null ? null : new String(chars);
     }
 
-    // An attribute the object lacks or the module does not support reads as null, as P11KeyStore
-    // treats it.
     private Object attribute(Bindings b, long session, long handle, long type) throws Exception {
         Object attribute = b.attributeType.newInstance(type);
         Object template = Array.newInstance(b.attribute, 1);
         Array.set(template, 0, attribute);
+        boolean read =
+                readUnlessUnavailable(
+                        () -> call(b.getAttributeValue, pkcs11, session, handle, template));
+        return !read || b.pValue.get(attribute) == null ? null : attribute;
+    }
+
+    @FunctionalInterface
+    interface AttributeRead {
+        void read() throws Exception;
+    }
+
+    // An attribute the object lacks or keeps secret reads as absent, as P11KeyStore treats it.
+    // Every other return value (a device, session or memory error) is a failed read: swallowing it
+    // would list a token's certificates as fewer than it holds.
+    static boolean readUnlessUnavailable(AttributeRead read) throws Exception {
         try {
-            call(b.getAttributeValue, pkcs11, session, handle, template);
-        } catch (Exception unsupported) {
-            return null;
+            read.read();
+            return true;
+        } catch (Exception e) {
+            if (attributeUnavailable(e)) {
+                return false;
+            }
+            throw e;
         }
-        return b.pValue.get(attribute) == null ? null : attribute;
+    }
+
+    private static boolean attributeUnavailable(Exception failure)
+            throws ReflectiveOperationException {
+        Bindings b = bindings();
+        if (!b.pkcs11Exception.isInstance(failure)) {
+            return false;
+        }
+        long returnValue = (long) b.errorCode.invoke(failure);
+        return returnValue == CKR_ATTRIBUTE_SENSITIVE || returnValue == CKR_ATTRIBUTE_TYPE_INVALID;
     }
 
     private static String text(Object padded) {
@@ -219,6 +247,8 @@ final class JdkPkcs11Module implements Pkcs11Module {
         final Method getAttributeValue;
         final Method getByteArray;
         final Method getCharArray;
+        final Class<?> pkcs11Exception;
+        final Method errorCode;
         final Constructor<?> initArgs;
         final java.lang.reflect.Field initArgsFlags;
         final Class<?> attribute;
@@ -264,6 +294,8 @@ final class JdkPkcs11Module implements Pkcs11Module {
                     p11.getMethod("C_GetAttributeValue", long.class, long.class, template);
             getByteArray = attribute.getMethod("getByteArray");
             getCharArray = attribute.getMethod("getCharArray");
+            pkcs11Exception = Class.forName(WRAPPER + "PKCS11Exception");
+            errorCode = pkcs11Exception.getMethod("getErrorCode");
             initArgs = args.getConstructor();
             initArgsFlags = args.getField("flags");
             attributeType = attribute.getConstructor(long.class);
