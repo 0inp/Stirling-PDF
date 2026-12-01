@@ -610,6 +610,7 @@ public class HardwareKeyStoreService {
                 label,
                 device.manufacturer(),
                 token == null ? null : emptyToNull(token.text().model()),
+                token == null ? null : emptyToNull(token.text().serial()),
                 device.kind(),
                 token != null,
                 (flags & PinFailures.CKF_PROTECTED_AUTHENTICATION_PATH) != 0,
