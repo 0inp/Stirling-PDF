@@ -536,7 +536,8 @@ export function useHardwareKeyFlow({
       const slot = paramsRef.current.pkcs11Slot;
       const stale = () =>
         request !== unlockRequest.current ||
-        paramsRef.current.pkcs11Slot !== slot;
+        paramsRef.current.pkcs11Slot !== slot ||
+        paramsRef.current.pkcs11LibraryPath !== path;
       setUnlock((prev) => ({ ...prev, path, submitting: true, error: null }));
       try {
         const certs = await listPkcs11Certificates({
@@ -638,6 +639,12 @@ export function useHardwareKeyFlow({
   // Read after the PIN reply lands: the user may have chosen an ID, or the store re-listed, meanwhile.
   const latest = useRef({ target, storeEntries });
   latest.current = { target, storeEntries };
+
+  /** Drops the reply of any PIN read in flight: the form, card software or slot it was for changed. */
+  const cancelPendingUnlock = () => {
+    unlockRequest.current += 1;
+    setUnlock((prev) => ({ ...prev, submitting: false }));
+  };
 
   const unlockFromPicker = async (path: string) => {
     const before = new Set(merged.map((e) => e.key));
@@ -766,12 +773,15 @@ export function useHardwareKeyFlow({
     closePicker: () => setPickerOpen(false),
     showTokens: () => {
       setTokensShown(true);
+      // A remembered ID's card would cover the card software while its store cannot be read.
+      if (storeError) setPickerOpen(true);
       if (activePath) {
         setOpenLockedPath(activePath);
         setPinFocusPending(true);
       }
     },
     openLockedToken: (path: string) => {
+      cancelPendingUnlock();
       setOpenLockedPath(path);
       setUnlock((prev) => ({ ...prev, problem: null, error: null }));
       if (paramsRef.current.password) onParameterChange("password", "");
@@ -787,6 +797,7 @@ export function useHardwareKeyFlow({
       onParameterChange("password", pin);
     },
     setDriver: (path: string) => {
+      cancelPendingUnlock();
       onParameterChange("pkcs11LibraryPath", path);
       setOpenLockedPath(path || null);
       if (pinForRef.current?.path !== path) {
@@ -796,8 +807,7 @@ export function useHardwareKeyFlow({
     },
     setSlot: (slot: number | undefined) => {
       onParameterChange("pkcs11Slot", slot);
-      unlockRequest.current += 1;
-      setUnlock((prev) => ({ ...prev, submitting: false }));
+      cancelPendingUnlock();
       setUnlocked({});
       setPinFor(null);
       if (paramsRef.current.password) onParameterChange("password", "");
