@@ -144,15 +144,15 @@ interface UnlockedRead {
   /** Unset when the backend chose the slot. */
   slot?: number;
   certs: HardwareCertificateInfo[];
-  /** The token's serial, else its label, when the listing named it; null when unknown. */
+  /** The token's serial when it reports one; null when its identity is unknown. */
   token: string | null;
 }
 
 const unlockKey = (path: string, slot: number | undefined) =>
   `${path}#${slot ?? ""}`;
 
-const tokenIdentity = (token: Pkcs11TokenInfo) =>
-  token.serial || token.label || null;
+// The serial only: the label can be the reader's name, shared by every card put in it.
+const tokenIdentity = (token: Pkcs11TokenInfo) => token.serial || null;
 
 /** A token is in but shows nothing until login: its IDs are private objects, so it needs the PIN. */
 const hidesIdsUntilLogin = (tokens: Pkcs11TokenInfo[] | null | undefined) =>
@@ -378,7 +378,8 @@ export function useHardwareKeyFlow({
       const now = tokens.find(
         (t) => t.present && (read.slot === undefined || t.slot === read.slot),
       );
-      return !now || (read.token !== null && tokenIdentity(now) !== read.token);
+      // An unknown identity cannot rule out a swap, so a fresh listing retires those IDs.
+      return !now || read.token === null || tokenIdentity(now) !== read.token;
     });
     if (!stale.length) return;
     setUnlocked((prev) => {
